@@ -3,7 +3,7 @@
 //
 // Subscribes to live solar production and home power consumption telemetry published by
 // the Power Hub (Power/Total, Power/TotalDaily, Power/Solar, Power/SolarDaily, and the
-// per-building Power/House*, Power/Garage*, and Power/Barn* topics) over a WebSocket
+// per-building Power/House/*, Power/Garage/*, and Power/Barn/* topics) over a WebSocket
 // connection and renders a dual-section live and daily view.
 //
 // The screen is divided vertically into two independently tappable sections under the
@@ -79,12 +79,12 @@ constexpr auto POWER_TOTAL_TOPIC = "Power/Total";
 constexpr auto POWER_DAILY_TOPIC = "Power/TotalDaily";
 constexpr auto POWER_SOLAR_TOPIC = "Power/Solar";
 constexpr auto POWER_SOLAR_DAILY_TOPIC = "Power/SolarDaily";
-constexpr auto POWER_HOUSE_TOPIC = "Power/House";
-constexpr auto POWER_HOUSE_DAILY_TOPIC = "Power/HouseDaily";
-constexpr auto POWER_GARAGE_TOPIC = "Power/Garage";
-constexpr auto POWER_GARAGE_DAILY_TOPIC = "Power/GarageDaily";
-constexpr auto POWER_BARN_TOPIC = "Power/Barn";
-constexpr auto POWER_BARN_DAILY_TOPIC = "Power/BarnDaily";
+constexpr auto POWER_HOUSE_TOPIC = "Power/House/Total";
+constexpr auto POWER_HOUSE_DAILY_TOPIC = "Power/House/TotalDaily";
+constexpr auto POWER_GARAGE_TOPIC = "Power/Garage/Total";
+constexpr auto POWER_GARAGE_DAILY_TOPIC = "Power/Garage/TotalDaily";
+constexpr auto POWER_BARN_TOPIC = "Power/Barn/Total";
+constexpr auto POWER_BARN_DAILY_TOPIC = "Power/Barn/TotalDaily";
 constexpr auto POWER_HOUSE_SUB_TOPIC_PATTERN = "Power/House/*";
 constexpr auto POWER_GARAGE_SUB_TOPIC_PATTERN = "Power/Garage/*";
 constexpr auto POWER_HOUSE_PREFIX = "Power/House/";
@@ -943,9 +943,10 @@ bool equalsIgnoreCase(const std::string& a, const char* b)
 ///
 /// <summary>
 /// Extracts the circuit name from a per-building daily telemetry topic of the form
-/// "&lt;prefix&gt;&lt;Circuit&gt;Daily", excluding mains legs containing "red" or "black",
-/// individual numbered circuits ending in a digit (rolled up into separate totals),
-/// "StudioEast" / "StudioWest", and the special-case "AC" circuit under Garage.
+/// "&lt;prefix&gt;&lt;Circuit&gt;Daily", excluding the building "Total" topic, mains legs
+/// containing "red" or "black", individual numbered circuits ending in a digit (rolled up
+/// into separate totals), "StudioEast" / "StudioWest", and the special-case "AC" circuit
+/// under Garage.
 /// </summary>
 /// <param name="topic">Full telemetry topic name.</param>
 /// <param name="prefix">Expected building prefix (e.g. "Power/House/").</param>
@@ -974,6 +975,7 @@ bool tryExtractSubCircuitName(const std::string& topic, const char* prefix, std:
 
    std::string name = topic.substr(prefixLen, topic.size() - prefixLen - suffixLen);
    if (name.empty() ||
+       equalsIgnoreCase(name, "Total") ||
        containsIgnoreCase(name, "red") ||
        containsIgnoreCase(name, "black") ||
        std::isdigit(static_cast<unsigned char>(name.back())) != 0 ||
