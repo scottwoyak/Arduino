@@ -92,7 +92,8 @@ private:
 
       if (sensor == nullptr)
       {
-         int8_t address = I2CTempSensor::detect(BME280_ADDRESS, 2);
+         // Scan 0x76 (alternate) and 0x77 (primary)
+         int8_t address = I2CTempSensor::detect(BME280_ADDRESS_ALTERNATE, 2);
          if (address != 0)
          {
             sensor = new BME280TempSensor(address);
