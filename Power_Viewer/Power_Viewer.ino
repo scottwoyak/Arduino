@@ -8,8 +8,10 @@
 //
 // The screen is divided vertically into two independently tappable sections under the
 // "Power" title (tapping the heading toggles between this dual-section view and a
-// full-screen "Power - Details" expanded Today bar view showing Solar, Total, House + top 8
-// House circuits, Garage + top 3 Garage circuits, and Barn; the upper-right Settings gear
+// full-screen "Details" expanded Today bar view showing Solar, Total, House + top 7
+// House circuits, Garage + top 3 Garage circuits, and Barn; a left arrow in the Details
+// heading indicates the way back, and both headers right-align today's net dollar value
+// colored green for net production or orange for net usage; the upper-right Settings gear
 // icon on touch displays configures the $/kWh electricity rate; tapping the values column
 // of any bar chart switches units, cycling kWh -> $ -> % of Total in the Details view),
 // with the selected mode, units, and rate persisted in Preferences:
@@ -70,7 +72,7 @@
 #include "WiFiSettings.h"
 #include "ViewerSketch.h"
 
-const auto VERSION = MakeVersion("1.07");
+const auto VERSION = MakeVersion("1.08");
 constexpr auto SKETCH_NAME = "Power_Viewer";
 constexpr auto PREFERENCES_NAMESPACE = SKETCH_NAME;
 
@@ -107,7 +109,7 @@ constexpr uint16_t EMPTY_HUNDREDTHS_KW = 0xFFFF;
 constexpr uint16_t MAX_TODAY_CHART_COLS = 480;
 constexpr uint8_t NUM_MULTI_BARS = 5;
 constexpr uint8_t NUM_BREAKDOWN_COLS = 5;
-constexpr uint8_t NUM_TOP_HOUSE_CIRCUITS = 8;
+constexpr uint8_t NUM_TOP_HOUSE_CIRCUITS = 7;
 constexpr uint8_t NUM_TOP_GARAGE_CIRCUITS = 3;
 constexpr uint8_t NUM_EXPANDED_BARS = NUM_MULTI_BARS + NUM_TOP_HOUSE_CIRCUITS + NUM_TOP_GARAGE_CIRCUITS;
 constexpr uint8_t EXPANDED_SOLAR_ROW = 0;
@@ -127,7 +129,7 @@ constexpr float MAX_RATE_PER_KWH = 99.99f;
 
 // ----------- Display Configuration
 constexpr auto MAIN_TITLE_TEXT = "Power";
-constexpr auto DETAILS_TITLE_TEXT = "Power - Details";
+constexpr auto DETAILS_TITLE_TEXT = "Details";
 constexpr auto NOW_POWER_SECTION_TEXT = "Rate (kW)";
 constexpr auto TODAY_POWER_SECTION_TEXT = "Today (kW)";
 constexpr auto TODAY_ENERGY_SECTION_TEXT = "Today (kWh)";
@@ -160,6 +162,7 @@ constexpr uint32_t SECONDS_PER_DAY = 24UL * 60UL * 60UL;
 #ifdef ARDUINO_TOUCH_SUPPORTED
 constexpr int16_t GEAR_MARGIN_PX = 4;
 constexpr int16_t GEAR_TAP_WIDTH_PX = 56;
+constexpr uint8_t TITLE_NET_GEAR_GAP_CHARS = 3;
 constexpr int16_t SETTINGS_MARGIN_X = 16;
 constexpr int16_t SETTINGS_GAP_PX = 10;
 constexpr int16_t SETTINGS_SECTION_GAP_PX = 16;
@@ -233,7 +236,7 @@ enum class DisplayUnit : uint8_t
 
 ///
 /// <summary>
-/// Display unit modes for the expanded Today ("Power - Details") bar view.
+/// Display unit modes for the expanded Today ("Details") bar view.
 /// </summary>
 ///
 enum class ExpandedUnit : uint8_t
@@ -407,6 +410,8 @@ public:
 
 SolarTelemetryHandler telemetryHandler(sketch.getStatus());
 
+DisplayValue titleNetValue(&sketch.arduino, Format("$###.##"), HEADING_TEXT_SIZE, DisplayValue::Alignment::RIGHT);
+
 std::array<DisplayValue, NUM_MULTI_BARS> nowBarValues = {
    DisplayValue(&sketch.arduino, Format("##.# kW"), TABLE_TEXT_SIZE, DisplayValue::Alignment::RIGHT),
    DisplayValue(&sketch.arduino, Format("##.# kW"), TABLE_TEXT_SIZE, DisplayValue::Alignment::RIGHT),
@@ -444,14 +449,12 @@ std::array<DisplayValue, NUM_EXPANDED_BARS> expandedBarValues = {
    DisplayValue(&sketch.arduino, Format("###.# kWh"), TABLE_TEXT_SIZE, DisplayValue::Alignment::RIGHT),
    DisplayValue(&sketch.arduino, Format("###.# kWh"), TABLE_TEXT_SIZE, DisplayValue::Alignment::RIGHT),
    DisplayValue(&sketch.arduino, Format("###.# kWh"), TABLE_TEXT_SIZE, DisplayValue::Alignment::RIGHT),
-   DisplayValue(&sketch.arduino, Format("###.# kWh"), TABLE_TEXT_SIZE, DisplayValue::Alignment::RIGHT),
 };
 
 constexpr std::array<Color, NUM_EXPANDED_BARS> EXPANDED_BAR_COLORS = {
    SOLAR_COLOR,
    TOTAL_COLOR,
    EXPANDED_BUILDING_COLOR,
-   EXPANDED_SUB_COLOR,
    EXPANDED_SUB_COLOR,
    EXPANDED_SUB_COLOR,
    EXPANDED_SUB_COLOR,
@@ -630,6 +633,38 @@ float computeDisplayNet(float prodRaw, float consRaw, float fallbackNetRaw)
    }
 
    return toDisplayValue(fallbackNetRaw);
+}
+
+///
+/// <summary>
+/// Computes today's signed net cost in dollars (positive when solar production exceeds
+/// total consumption), matching the Today ($) net display without rounding drift.
+/// </summary>
+/// <returns>Today's signed net value in dollars, or NAN if unavailable.</returns>
+///
+float computeTodayNetDollars()
+{
+   if (!std::isnan(latestReadings.productionTodayKwh) && !std::isnan(latestReadings.consumptionTodayKwh))
+   {
+      float roundedProd = std::round(latestReadings.productionTodayKwh * ratePerKwh * 100.0f) / 100.0f;
+      float roundedCons = std::round(latestReadings.consumptionTodayKwh * ratePerKwh * 100.0f) / 100.0f;
+      return roundedProd - roundedCons;
+   }
+
+   return std::isnan(netEnergyKwh) ? NAN : (netEnergyKwh * ratePerKwh);
+}
+
+///
+/// <summary>
+/// Updates and renders today's net dollar value in the top heading bar without a sign,
+/// colored green when solar production exceeds usage and orange otherwise.
+/// </summary>
+///
+void drawTitleNet()
+{
+   float netDollars = computeTodayNetDollars();
+   Color netColor = (netDollars >= 0.005f) ? NET_POSITIVE_COLOR : NET_NEGATIVE_COLOR;
+   titleNetValue.draw(std::fabs(netDollars), netColor);
 }
 
 ///
@@ -1101,8 +1136,8 @@ void updateExpandedSubLabel(uint8_t rowIndex, const std::string& rawLabel)
 
 ///
 /// <summary>
-/// Updates and renders all 16 rows of the full-screen expanded Today bar chart: Solar,
-/// Total, House plus its top 8 daily circuits, Garage plus its top 3 daily circuits, and Barn.
+/// Updates and renders all 15 rows of the full-screen expanded Today bar chart: Solar,
+/// Total, House plus its top 7 daily circuits, Garage plus its top 3 daily circuits, and Barn.
 /// </summary>
 ///
 void drawExpandedTodayDynamic()
@@ -1123,7 +1158,6 @@ void drawExpandedTodayDynamic()
       topHouse[4].kwh,
       topHouse[5].kwh,
       topHouse[6].kwh,
-      topHouse[7].kwh,
       latestReadings.garageTodayKwh,
       topGarage[0].kwh,
       topGarage[1].kwh,
@@ -1172,6 +1206,8 @@ void drawExpandedTodayDynamic()
 ///
 void drawFields()
 {
+   drawTitleNet();
+
    if (showingExpandedToday)
    {
       drawExpandedTodayDynamic();
@@ -1357,7 +1393,7 @@ void initMultiBarLayout(
 ///
 /// <summary>
 /// Returns true if the given expanded bar row index corresponds to a sub-circuit row
-/// (House top-8 or Garage top-3) rather than a main building/total row.
+/// (House top-7 or Garage top-3) rather than a main building/total row.
 /// </summary>
 /// <param name="rowIndex">Zero-based expanded bar row index.</param>
 /// <returns>True for House/Garage sub-circuit rows; false for main rows.</returns>
@@ -1535,9 +1571,15 @@ void initLayout()
    gearCenterY = titleHeight / 2;
    gearTouchRect = Rect16(displayWidth - GEAR_TAP_WIDTH_PX, 0, GEAR_TAP_WIDTH_PX, titleHeight + topGap);
    titleTouchRect = Rect16(0, 0, displayWidth - GEAR_TAP_WIDTH_PX, titleHeight + topGap);
+   int16_t gearLeftX = gearCenterX - gearRadius;
+   int16_t titleNetRightX = min<int16_t>(
+      titleTouchRect.x + titleTouchRect.width,
+      gearLeftX - TITLE_NET_GEAR_GAP_CHARS * sketch.arduino.charW(HEADING_TEXT_SIZE));
 #else
    titleTouchRect = Rect16(0, 0, displayWidth, titleHeight + topGap);
+   int16_t titleNetRightX = displayWidth;
 #endif
+   titleNetValue.setPosition(titleNetRightX, 0);
 
    nowSummaryRow.setBounds(chartX, nowRowY, chartWidth);
 
@@ -2475,7 +2517,7 @@ void renderTodaySection(bool clearArea)
 ///
 /// <summary>
 /// Draws the static left-side parent labels (Solar, Total, House, Garage, and Barn),
-/// clears cached dynamic sub-circuit labels, and resets all 16 bar and value widgets
+/// clears cached dynamic sub-circuit labels, and resets all 15 bar and value widgets
 /// for the full-screen expanded Today bar view.
 /// </summary>
 ///
@@ -2510,7 +2552,7 @@ void renderExpandedTodayStatic()
 
 ///
 /// <summary>
-/// Draws the full-screen expanded Today bar chart view (parent labels, top-8 House and
+/// Draws the full-screen expanded Today bar chart view (parent labels, top-7 House and
 /// top-3 Garage daily circuits, bars, and right-aligned values).
 /// </summary>
 /// <param name="clearArea">True to clear the full expanded content area before drawing.</param>
@@ -2752,9 +2794,10 @@ void toggleDisplayUnit()
 
 ///
 /// <summary>
-/// Draws the top-left screen heading ("Power" for the dual-section view, or
-/// "Power - Details" for the expanded Today bar view), optionally clearing the title area
-/// first so the heading can switch without flickering the settings gear icon.
+/// Draws the top-left screen heading ("Power" for the dual-section view, or a back arrow
+/// and "Details" for the expanded Today bar view) and today's right-aligned net dollar
+/// value, optionally clearing the title area first so the heading can switch without
+/// flickering the settings gear icon.
 /// </summary>
 /// <param name="clearArea">True to clear titleTouchRect before printing the heading.</param>
 ///
@@ -2768,11 +2811,46 @@ void drawTitle(bool clearArea)
          titleTouchRect.width,
          titleTouchRect.height,
          static_cast<uint16_t>(Color::BLACK));
+      titleNetValue.invalidate();
    }
 
    sketch.arduino.setTextSize(HEADING_TEXT_SIZE);
-   sketch.arduino.setCursor(0, 0);
-   sketch.arduino.println(showingExpandedToday ? DETAILS_TITLE_TEXT : MAIN_TITLE_TEXT, Color::HEADING);
+   int16_t titleX = 0;
+   if (showingExpandedToday)
+   {
+      int16_t titleHeight = sketch.arduino.charH(HEADING_TEXT_SIZE);
+      int16_t stroke = max<int16_t>(2, titleHeight / 8);
+      int16_t arrowTipX = 2;
+      int16_t arrowEndX = arrowTipX + titleHeight * 9 / 16;
+      // Align the arrow's vertical center with the uppercase 'D' glyph (excluding descender space).
+      int16_t shaftTopY = (titleHeight * 7 / 16) - (stroke / 2);
+      int16_t shaftBottomY = shaftTopY + stroke - 1;
+      int16_t upperTipY = shaftTopY + (stroke - 1) / 2;
+      int16_t lowerTipY = shaftBottomY - (stroke - 1) / 2;
+      int16_t arrowHeadSize = titleHeight * 9 / 32;
+      int16_t diagWidth = stroke + 1;
+      uint16_t color = static_cast<uint16_t>(Color::HEADING);
+
+      sketch.arduino.display.fillRect(arrowTipX + 1, shaftTopY, arrowEndX - arrowTipX, stroke, color);
+      for (int16_t dx = 0; dx < diagWidth; dx++)
+      {
+         sketch.arduino.display.drawLine(
+            arrowTipX + dx, upperTipY,
+            arrowTipX + arrowHeadSize + dx, upperTipY - arrowHeadSize,
+            color);
+         sketch.arduino.display.drawLine(
+            arrowTipX + dx, lowerTipY,
+            arrowTipX + arrowHeadSize + dx, lowerTipY + arrowHeadSize,
+            color);
+      }
+
+      titleX = arrowEndX + sketch.arduino.charW(HEADING_TEXT_SIZE) / 2;
+   }
+   const char* titleText = showingExpandedToday ? DETAILS_TITLE_TEXT : MAIN_TITLE_TEXT;
+   sketch.arduino.setCursor(titleX, 0);
+   sketch.arduino.println(titleText, Color::HEADING);
+
+   drawTitleNet();
 }
 
 ///
@@ -2818,7 +2896,7 @@ void drawStatic()
 ///
 /// <summary>
 /// Polls the touch panel for debounced taps on the upper-right settings gear, the Settings
-/// screen controls, the top heading (to toggle between the main view and "Power - Details"),
+/// screen controls, the top heading (to toggle between the main view and "Details"),
 /// the bar-chart values column (to cycle units), or the top/bottom view sections.
 /// </summary>
 ///
