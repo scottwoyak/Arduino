@@ -490,8 +490,9 @@ std::array<DisplayValue, NUM_BREAKDOWN_COLS> todayBreakdownValues = {
    DisplayValue(&sketch.arduino, Format("+###.# kWh"), TABLE_TEXT_SIZE, DisplayValue::Alignment::CENTER),
 };
 
+constexpr uint8_t BREAKDOWN_NET_COL = NUM_BREAKDOWN_COLS - 1;
 constexpr std::array<const char*, NUM_BREAKDOWN_COLS> BREAKDOWN_COL_LABELS = { "Barn", "Garage", "House", "Solar", "Net" };
-constexpr std::array<Color, NUM_BREAKDOWN_COLS> BREAKDOWN_COL_COLORS = { BARN_COLOR, GARAGE_COLOR, HOUSE_COLOR, SOLAR_COLOR, NET_MARKER_COLOR };
+constexpr std::array<Color, BREAKDOWN_NET_COL> BREAKDOWN_COMPONENT_COLORS = { BARN_COLOR, GARAGE_COLOR, HOUSE_COLOR, SOLAR_COLOR };
 
 ///
 /// <summary>
@@ -656,6 +657,21 @@ float computeTodayNetDollars()
 
 ///
 /// <summary>
+/// Selects the display color for a signed net value: green when solar production exceeds
+/// usage (at or above the displayed rounding threshold), and orange otherwise.
+/// </summary>
+/// <param name="netValue">Signed net value in the active display unit (or NAN).</param>
+/// <param name="useCostPrecision">True for two-decimal currency formatting, false for one-decimal kW/kWh formatting.</param>
+/// <returns>NET_POSITIVE_COLOR for net production, or NET_NEGATIVE_COLOR for net usage.</returns>
+///
+Color getNetValueColor(float netValue, bool useCostPrecision)
+{
+   float positiveThreshold = useCostPrecision ? 0.005f : 0.05f;
+   return (netValue >= positiveThreshold) ? NET_POSITIVE_COLOR : NET_NEGATIVE_COLOR;
+}
+
+///
+/// <summary>
 /// Updates and renders today's net dollar value in the top heading bar without a sign,
 /// colored green when solar production exceeds usage and orange otherwise.
 /// </summary>
@@ -663,8 +679,7 @@ float computeTodayNetDollars()
 void drawTitleNet()
 {
    float netDollars = computeTodayNetDollars();
-   Color netColor = (netDollars >= 0.005f) ? NET_POSITIVE_COLOR : NET_NEGATIVE_COLOR;
-   titleNetValue.draw(std::fabs(netDollars), netColor);
+   titleNetValue.draw(std::fabs(netDollars), getNetValueColor(netDollars, true));
 }
 
 ///
@@ -765,17 +780,19 @@ void drawBreakdownDynamic(
    layout.bar->set(breakdownNet);
    layout.bar->draw(&sketch.arduino.display);
 
-   const std::array<float, NUM_BREAKDOWN_COLS> colValues = {
+   const std::array<float, BREAKDOWN_NET_COL> componentValues = {
       toDisplayValue(barnValue),
       toDisplayValue(garageValue),
       toDisplayValue(houseValue),
       toDisplayValue(solarValue),
-      toDisplayValue(breakdownNet),
    };
-   for (uint8_t i = 0; i < NUM_BREAKDOWN_COLS; i++)
+   for (uint8_t i = 0; i < BREAKDOWN_NET_COL; i++)
    {
-      (*values)[i].draw(colValues[i], BREAKDOWN_COL_COLORS[i]);
+      (*values)[i].draw(componentValues[i], BREAKDOWN_COMPONENT_COLORS[i]);
    }
+
+   float displayNet = toDisplayValue(breakdownNet);
+   (*values)[BREAKDOWN_NET_COL].draw(displayNet, getNetValueColor(displayNet, displayUnit == DisplayUnit::COST));
 }
 
 ///
@@ -827,7 +844,8 @@ void drawMultiBarDynamic(
 
    layout.netBar->set(std::isnan(netValue) ? 0.0f : netValue);
    layout.netBar->draw(&sketch.arduino.display);
-   netValueWidget->draw(computeDisplayNet(solarValue, totalValue, netValue), NET_MARKER_COLOR);
+   float displayNet = computeDisplayNet(solarValue, totalValue, netValue);
+   netValueWidget->draw(displayNet, getNetValueColor(displayNet, displayUnit == DisplayUnit::COST));
 }
 
 ///
@@ -863,13 +881,14 @@ void drawNowDynamic()
    }
    else
    {
+      float displayNet = computeDisplayNet(latestReadings.productionKw, latestReadings.consumptionKw, netPowerKw);
       nowSummaryRow.draw(
          toDisplayValue(latestReadings.consumptionKw),
          DELTA_NEGATIVE_COLOR,
          toDisplayValue(latestReadings.productionKw),
          DELTA_POSITIVE_COLOR,
-         computeDisplayNet(latestReadings.productionKw, latestReadings.consumptionKw, netPowerKw),
-         NET_MARKER_COLOR);
+         displayNet,
+         getNetValueColor(displayNet, displayUnit == DisplayUnit::COST));
    }
 }
 
@@ -1647,7 +1666,7 @@ void applyMainUnitFormats()
 
    for (uint8_t i = 0; i < NUM_BREAKDOWN_COLS; i++)
    {
-      bool isNet = (i == NUM_BREAKDOWN_COLS - 1);
+      bool isNet = (i == BREAKDOWN_NET_COL);
       nowBreakdownValues[i].setFormat(isNet ? nowNetFormat : nowFormat);
       todayBreakdownValues[i].setFormat(isNet ? todayNetFormat : todayFormat);
    }
