@@ -23,6 +23,8 @@
 //   _onWiFiLost() behavior) before resetting the device after
 //   SketchBase::WIFI_LOST_RESET_DELAY_S seconds.
 // - Posts telemetry to InfluxDB every INFLUX_INTERVAL_S seconds (handled by TempMonitorSketch::loop()).
+// - Publishes the time-averaged temperature to a telemetry topic derived from the
+//   resolved site/location.
 // - Supports push-based OTA firmware updates: when an update is requested, downloads
 //   and installs it (showing progress on the display) before restarting.
 //
@@ -36,6 +38,8 @@
 // - Display: centered temperature (###.## F) and humidity (##.#%) at text size 4 (or all
 //   4 values in a table while buttonA is held); site/location and version shown at small
 //   size in the bottom-left and bottom-right corners.
+// - Telemetry: publishes the time-averaged temperature to Temperature/site/location,
+//   using the site and location resolved during startup.
 // - Serial: sensor type printed during initialization; the resolved (or
 //   prompted-for) bucket/site/location printed during startup.
 //
@@ -77,7 +81,7 @@
 // This sketch's own version (e.g. "2.4"); MakeVersion() appends the shared
 // LIBRARY_VERSION build number so shared library changes bump every sketch's
 // compiled VERSION without manually editing each sketch.
-const auto VERSION = MakeVersion("2.6");
+const auto VERSION = MakeVersion("2.7");
 constexpr auto SKETCH_NAME = "Temp_Monitor_Display";
 constexpr auto PREFERENCES_NAMESPACE = "TempMonitor";
 constexpr uint8_t SPACING = 8;

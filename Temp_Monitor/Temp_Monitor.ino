@@ -20,6 +20,8 @@
 // - Verifies Wi-Fi connectivity each loop (handled by SketchBase::loop()) and resets
 //   the device after SketchBase::WIFI_LOST_RESET_DELAY_S seconds if it cannot reconnect.
 // - Posts telemetry to InfluxDB every INFLUX_INTERVAL_S seconds (handled by TempMonitorSketch::loop()).
+// - Publishes the time-averaged temperature to a telemetry topic derived from the
+//   resolved site/location.
 // - Supports push-based OTA firmware updates: when an update is requested, downloads
 //   and installs it before restarting.
 //
@@ -30,6 +32,8 @@
 // - Runtime InfluxDB post/flush failures are logged to Serial and retried the following cycle.
 //
 // Outputs:
+// - Telemetry: publishes the time-averaged temperature to Temperature/site/location,
+//   using the site and location resolved during startup.
 // - Serial: sensor type printed during initialization; the resolved (or
 //   prompted-for) bucket/site/location printed during startup.
 //
@@ -70,7 +74,7 @@
 // This sketch's own version (e.g. "2.0"); MakeVersion() appends the shared
 // LIBRARY_VERSION build number so shared library changes bump every sketch's
 // compiled VERSION without manually editing each sketch.
-const auto VERSION = MakeVersion("2.5");
+const auto VERSION = MakeVersion("2.6");
 constexpr auto SKETCH_NAME = "Temp_Monitor";
 constexpr auto PREFERENCES_NAMESPACE = "TempMonitor";
 
