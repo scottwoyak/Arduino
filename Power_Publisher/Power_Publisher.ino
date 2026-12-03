@@ -10,14 +10,15 @@
 // derived automatically; "*White" neutral channels are shown on the display but excluded
 // from WebSocket telemetry. Displays live line voltage (V) and per-channel real power (W)
 // or RMS current (A) on the touch display (tapping the display swaps between W and A;
-// dimming to 10% brightness when idle and restoring full brightness on touch or sensor
+// dimming to 5% brightness when idle and restoring 50% brightness on touch or sensor
 // plug/unplug) and publishes per-channel power readings over WebSocket telemetry to
 // Power/<location>/<circuit>.
 //
 // DeviceServer GetConfig reports each CT preset as ct1..ct16 (or custom for a custom
 // calibration). SetConfig ct1 100SC selects a preset by name and applies it immediately.
 // Changing a circuit or device location removes obsolete telemetry topics and registers
-// the current names. Telemetry publishing is always enabled.
+// the current names. Telemetry publishing can be paused and resumed from the main display
+// or via SetConfig telemetry=on|off.
 //
 // Mux + ESP32-P4 ADC1 + ZMPT101B wiring (Waveshare ESP32-P4 4.3" Touch LCD, 40-pin header):
 //     P4 Pin / GPIO   Wire color   PCB connection
@@ -70,7 +71,7 @@
 #include "Timer.h"
 #include "WiFiSettings.h"
 
-const auto VERSION = MakeVersion("1.5");
+const auto VERSION = MakeVersion("1.6");
 constexpr auto SKETCH_NAME = "Power_Publisher";
 constexpr auto PREF_NAMESPACE = SKETCH_NAME;
 constexpr auto LEGACY_PREF_NAMESPACE = "ConsMeter";
@@ -124,6 +125,7 @@ constexpr std::array<const char*, NUM_CT_INPUTS> PREF_KEY_CH_POLARITY = {
 constexpr auto PREF_KEY_VOLTAGE_SCALE = "vScale";
 constexpr auto PREF_KEY_BOARD_PHASE_DEG = "phBoard";
 constexpr auto PREF_KEY_BOARD_PHASE_MODE = "phMode";
+constexpr auto PREF_KEY_TELEMETRY_ENABLED = "telEn";
 
 constexpr uint16_t DISPLAY_UPDATE_INTERVAL_MS = 200; // 5 updates per second
 constexpr uint16_t AUTO_CAL_SAVE_INTERVAL_M = 30;    // Throttle gradual phase-drift NVS saves to 30 minutes
@@ -154,6 +156,7 @@ char primaryTelemetryTopic[MAX_TOPIC_LENGTH] = "";
 bool hasPrimaryTelemetryChannel = false;
 size_t primaryTelemetryChannel = 0;
 bool telemetryTopicsResolved = false;
+bool telemetryEnabled = true;
 std::array<PowerSensorBase::ChannelConfig, NUM_CT_INPUTS> initialChannelConfig = {
    PowerSensorBase::ChannelConfig{ "1",  DEFAULT_CT_AMPS },
    PowerSensorBase::ChannelConfig{ "2",  DEFAULT_CT_AMPS },
@@ -281,26 +284,29 @@ void refreshTelemetryTopics()
       primaryTelemetryTopic[0] = '\0';
    }
 
-   if (sketch.client() != nullptr)
+   if (telemetryEnabled)
    {
-      for (const std::string& topic : oldTopics)
+      if (sketch.client() != nullptr)
       {
-         if (std::find(newTopics.begin(), newTopics.end(), topic) == newTopics.end())
+         for (const std::string& topic : oldTopics)
          {
-            sketch.client()->removeTopic(topic.c_str());
+            if (std::find(newTopics.begin(), newTopics.end(), topic) == newTopics.end())
+            {
+               sketch.client()->removeTopic(topic.c_str());
+            }
          }
       }
-   }
-   if (telemetryTopicsResolved)
-   {
-      for (const std::string& topic : newTopics)
+      if (telemetryTopicsResolved)
       {
-         sketch.createTopic(topic.c_str(), TelemetryTopicMetadata{ .unit = TelemetryUnits::WATTS, .description = "Electrical power for this circuit", .decimals = POWER_DECIMALS });
+         for (const std::string& topic : newTopics)
+         {
+            sketch.createTopic(topic.c_str(), TelemetryTopicMetadata{ .unit = TelemetryUnits::WATTS, .description = "Electrical power for this circuit", .decimals = POWER_DECIMALS });
+         }
       }
-   }
-   if (sketch.client() != nullptr)
-   {
-      sketch.client()->setTopic(primaryTelemetryTopic);
+      if (sketch.client() != nullptr)
+      {
+         sketch.client()->setTopic(primaryTelemetryTopic);
+      }
    }
 }
 
@@ -519,6 +525,11 @@ void loadChannelConfig()
       }
    }
 
+   telemetryEnabled = (hasPrefs && prefs.isKey(PREF_KEY_TELEMETRY_ENABLED))
+      ? prefs.getBool(PREF_KEY_TELEMETRY_ENABLED, true)
+      : true;
+   sketch.setTelemetryEnabled(telemetryEnabled);
+
    applyChannelConfigToSensor();
 
    if (hasPrefs && prefs.isKey(PREF_KEY_BOARD_PHASE_DEG) && prefs.isKey(PREF_KEY_BOARD_PHASE_MODE))
@@ -713,6 +724,87 @@ void saveCt240V(size_t inputIndex, bool is240V)
 
    ct240V[inputIndex] = is240V;
    powerSensor.setChannel240V(inputIndex, is240V);
+}
+
+///
+/// <summary>
+/// Resets all 16 CT channels to their defaults (empty location, default CT type,
+/// and 120V mode) in Preferences and applies the change immediately without modifying
+/// the device location, AC line voltage calibration, or board phase calibration.
+/// </summary>
+///
+void clearAllChannelSettings()
+{
+   Preferences prefs;
+   prefs.begin(PREF_NAMESPACE, false);
+   for (size_t i = 0; i < NUM_CT_INPUTS; i++)
+   {
+      prefs.putString(PREF_KEY_CT_LOCATION[i], "");
+      prefs.putFloat(PREF_KEY_CT_AMPS[i], DEFAULT_CT_AMPS);
+      prefs.putUChar(PREF_KEY_CT_TYPE[i], DEFAULT_CT_TYPE_INDEX);
+      prefs.putBool(PREF_KEY_CT_240V[i], false);
+
+      powerSensor.resetChannelAutoCalibration(i);
+
+      ctLocations[i][0] = '\0';
+      ctAmps[i] = DEFAULT_CT_AMPS;
+      ctTypeIndices[i] = DEFAULT_CT_TYPE_INDEX;
+      ct240V[i] = false;
+   }
+   prefs.end();
+
+   applyChannelConfigToSensor();
+
+   for (size_t i = 0; i < NUM_CT_INPUTS; i++)
+   {
+      powerSensor.resetChannelAutoCalibration(i);
+   }
+   saveAutoCalibration();
+}
+
+///
+/// <summary>
+/// Swaps the name, CT type/amp rating, and 120V/240V setting between two CT channels,
+/// persists both channels in Preferences, and resets per-channel auto-calibration.
+/// </summary>
+/// <param name="indexA">First channel index (0 to 15).</param>
+/// <param name="indexB">Second channel index (0 to 15).</param>
+///
+void swapChannels(size_t indexA, size_t indexB)
+{
+   if (indexA == indexB || indexA >= NUM_CT_INPUTS || indexB >= NUM_CT_INPUTS)
+   {
+      return;
+   }
+
+   powerSensor.resetChannelAutoCalibration(indexA);
+   powerSensor.resetChannelAutoCalibration(indexB);
+
+   char tempLoc[MAX_LOCATION_LENGTH];
+   strlcpy(tempLoc, ctLocations[indexA], sizeof(tempLoc));
+   strlcpy(ctLocations[indexA], ctLocations[indexB], sizeof(ctLocations[indexA]));
+   strlcpy(ctLocations[indexB], tempLoc, sizeof(ctLocations[indexB]));
+   std::swap(ctAmps[indexA], ctAmps[indexB]);
+   std::swap(ctTypeIndices[indexA], ctTypeIndices[indexB]);
+   std::swap(ct240V[indexA], ct240V[indexB]);
+
+   Preferences prefs;
+   prefs.begin(PREF_NAMESPACE, false);
+   prefs.putString(PREF_KEY_CT_LOCATION[indexA], ctLocations[indexA]);
+   prefs.putFloat(PREF_KEY_CT_AMPS[indexA], ctAmps[indexA]);
+   prefs.putUChar(PREF_KEY_CT_TYPE[indexA], ctTypeIndices[indexA]);
+   prefs.putBool(PREF_KEY_CT_240V[indexA], ct240V[indexA]);
+   prefs.putString(PREF_KEY_CT_LOCATION[indexB], ctLocations[indexB]);
+   prefs.putFloat(PREF_KEY_CT_AMPS[indexB], ctAmps[indexB]);
+   prefs.putUChar(PREF_KEY_CT_TYPE[indexB], ctTypeIndices[indexB]);
+   prefs.putBool(PREF_KEY_CT_240V[indexB], ct240V[indexB]);
+   prefs.end();
+
+   applyChannelConfigToSensor();
+
+   powerSensor.resetChannelAutoCalibration(indexA);
+   powerSensor.resetChannelAutoCalibration(indexB);
+   saveAutoCalibration();
 }
 
 ///
@@ -1062,7 +1154,7 @@ void startInteractiveChannelPrompts()
 ///
 /// <summary>
 /// Returns extra configuration text for the GetConfig command reporting vScale, phase
-/// calibration, and an ASCII table of the 16 CT channels (location l#,
+/// calibration, telemetry state, and an ASCII table of the 16 CT channels (location l#,
 /// preset ct#, amp rating a#, and circuit voltage v#).
 /// </summary>
 /// <returns>Formatted configuration text for GetConfig.</returns>
@@ -1075,6 +1167,7 @@ std::string getExtraConfigText()
    out << "vScale=" << powerSensor.voltageScale();
    out.precision(2);
    out << "\nphase=" << powerSensor.phaseShiftDeg() << " deg (" << powerSensor.phaseCalibrationMode() << ")";
+   out << "\ntelemetry=" << (telemetryEnabled ? "on" : "off");
 
    constexpr const char* LOC_HEADER = "Location (l#)";
    constexpr const char* CT_HEADER = "CT (ct#)";
@@ -1119,7 +1212,41 @@ std::string getExtraConfigText()
    return out.str();
 }
 
+void refreshTelemetryButtonDisplay();
 void refreshCtSettingsDisplay(size_t inputIndex);
+
+///
+/// <summary>
+/// Persists the telemetry enabled/paused state in Preferences and applies it immediately.
+/// When paused, no topic creations, removals, or samples are sent to the telemetry server;
+/// when resumed, unsent topics are cleared and the current channel topics are synchronized.
+/// </summary>
+/// <param name="enabled">True to resume telemetry publishing; false to pause it.</param>
+///
+void saveTelemetryEnabled(bool enabled)
+{
+   Preferences prefs;
+   prefs.begin(PREF_NAMESPACE, false);
+   prefs.putBool(PREF_KEY_TELEMETRY_ENABLED, enabled);
+   prefs.end();
+
+   telemetryEnabled = enabled;
+   if (enabled)
+   {
+      if (sketch.client() != nullptr)
+      {
+         sketch.client()->clearUnsentTopics();
+      }
+      refreshTelemetryTopics();
+      sketch.setTelemetryEnabled(true);
+   }
+   else
+   {
+      sketch.setTelemetryEnabled(false);
+   }
+
+   refreshTelemetryButtonDisplay();
+}
 
 ///
 /// <summary>
@@ -1147,6 +1274,7 @@ void saveVoltageScale(float scale)
 /// - Direct keys "v1".."v16" (or "volts1".."volts16"; "120" or "240" for single-CT 240V circuits)
 /// - "vcal" with actual AC line voltage (e.g. "vcal=120.1") or "vscale" with raw V/V scale
 /// - "phase=auto" to clear saved phase/polarity learning and immediately re-learn automatically
+/// - "telemetry=on|off" (or "resume|pause") to resume or pause telemetry publishing
 /// </summary>
 /// <param name="key">Config key passed to SetConfig.</param>
 /// <param name="value">New value string.</param>
@@ -1155,6 +1283,27 @@ void saveVoltageScale(float scale)
 ///
 bool trySetExtraConfig(const std::string& key, const std::string& value, std::string& result)
 {
+   if (strcasecmp(key.c_str(), "telemetry") == 0)
+   {
+      if (strcasecmp(value.c_str(), "on") == 0 || strcasecmp(value.c_str(), "true") == 0 ||
+          strcasecmp(value.c_str(), "resume") == 0 || value == "1")
+      {
+         saveTelemetryEnabled(true);
+         result = "telemetry=on";
+         return true;
+      }
+      if (strcasecmp(value.c_str(), "off") == 0 || strcasecmp(value.c_str(), "false") == 0 ||
+          strcasecmp(value.c_str(), "pause") == 0 || value == "0")
+      {
+         saveTelemetryEnabled(false);
+         result = "telemetry=off";
+         return true;
+      }
+
+      result = "Error: telemetry must be on or off";
+      return true;
+   }
+
    if (strcasecmp(key.c_str(), "phase") == 0)
    {
       if (strcasecmp(value.c_str(), "auto") != 0 && strcasecmp(value.c_str(), "reset") != 0)
@@ -1347,23 +1496,83 @@ DisplayValue lineVoltageField(
    DisplayValue::Alignment::RIGHT);
 float displayedLineVoltage = NAN;
 
+constexpr int16_t TELEMETRY_BUTTON_HEIGHT = 52;
+constexpr int16_t TELEMETRY_BUTTON_GAP = 10;
+constexpr int16_t TELEMETRY_BUTTON_MARGIN_X = 8;
+constexpr int16_t TELEMETRY_BUTTON_CORNER_RADIUS = 8;
+
 Timer updateTimer(DISPLAY_UPDATE_INTERVAL_MS);
 int16_t valueStartY = 0;
 size_t displayedDerivedCount = 0;
 bool displayReady = false;
 bool showAmps = false;
+Rect16 telemetryButtonRect;
+
+///
+/// <summary>
+/// Computes the rectangle for the telemetry Pause/Resume button sitting
+/// directly above the bottom location/version footer.
+/// </summary>
+/// <returns>Bounding rectangle of the telemetry toggle button.</returns>
+///
+Rect16 computeTelemetryButtonRect()
+{
+   int16_t footerHeight = sketch.arduino.charH(FOOTER_SIZE);
+   int16_t top = sketch.arduino.height() - footerHeight - TELEMETRY_BUTTON_GAP - TELEMETRY_BUTTON_HEIGHT;
+   return Rect16(
+      TELEMETRY_BUTTON_MARGIN_X,
+      top,
+      sketch.arduino.width() - 2 * TELEMETRY_BUTTON_MARGIN_X,
+      TELEMETRY_BUTTON_HEIGHT);
+}
+
+///
+/// <summary>
+/// Draws the telemetry Pause/Resume button at the bottom of the main display.
+/// </summary>
+///
+void drawTelemetryButton()
+{
+   telemetryButtonRect = computeTelemetryButtonRect();
+   const Color bg = telemetryEnabled ? Color::DARKGREEN : Color::DARKRED;
+   const char* label = telemetryEnabled ? "Pause" : "Resume";
+
+   sketch.arduino.display.fillRoundRect(
+      telemetryButtonRect.left(),
+      telemetryButtonRect.top(),
+      telemetryButtonRect.width,
+      telemetryButtonRect.height,
+      TELEMETRY_BUTTON_CORNER_RADIUS,
+      static_cast<uint16_t>(bg));
+   sketch.arduino.display.drawRoundRect(
+      telemetryButtonRect.left(),
+      telemetryButtonRect.top(),
+      telemetryButtonRect.width,
+      telemetryButtonRect.height,
+      TELEMETRY_BUTTON_CORNER_RADIUS,
+      static_cast<uint16_t>(Color::WHITE));
+
+   sketch.arduino.setTextSize(TABLE_TEXT_SIZE);
+   const int16_t tw = sketch.arduino.display.textWidth(label);
+   const int16_t th = sketch.arduino.charH(TABLE_TEXT_SIZE);
+   sketch.arduino.display.setTextColor(static_cast<uint16_t>(Color::WHITE), static_cast<uint16_t>(bg));
+   sketch.arduino.display.setCursor(
+      telemetryButtonRect.left() + (telemetryButtonRect.width - tw) / 2,
+      telemetryButtonRect.top() + (telemetryButtonRect.height - th) / 2);
+   sketch.arduino.display.print(label);
+}
 
 ///
 /// <summary>
 /// Computes the vertical start coordinate to center the physical + derived channel rows
-/// between the top heading and the bottom footer.
+/// between the top heading and the bottom telemetry toggle button.
 /// </summary>
 /// <returns>Top Y pixel coordinate for the first table row.</returns>
 ///
 int16_t computeTableStartY()
 {
    int16_t headingHeight = sketch.arduino.charH(HEADER_SIZE);
-   int16_t bottomLimit = sketch.arduino.height() - sketch.arduino.charH(FOOTER_SIZE);
+   int16_t bottomLimit = computeTelemetryButtonRect().top() - TELEMETRY_BUTTON_GAP;
    size_t totalRows = NUM_CT_INPUTS + powerSensor.derivedChannelCount();
    int16_t valuesHeight = static_cast<int16_t>(totalRows) * sketch.arduino.charH(TABLE_TEXT_SIZE);
    int16_t availableHeight = bottomLimit - headingHeight;
@@ -1386,7 +1595,8 @@ void drawFooter()
 
 // ----------- Gear icon & Touch Settings UI
 constexpr uint16_t DISPLAY_DIM_TIMEOUT_M = 5;
-constexpr float DISPLAY_DIM_LEVEL = 0.10f;
+constexpr float DISPLAY_ON_LEVEL = 0.50f;
+constexpr float DISPLAY_DIM_LEVEL = 0.05f;
 constexpr uint16_t SETTINGS_PROMPT_TIMEOUT_M = 10;
 
 constexpr int16_t GEAR_RADIUS = 16;
@@ -1396,20 +1606,28 @@ constexpr int16_t GEAR_TAP_SIZE = 56;
 constexpr int16_t SETTINGS_MARGIN_X = 8;
 constexpr int16_t SETTINGS_GAP = 8;
 constexpr int16_t SETTINGS_CORNER_RADIUS = 8;
-constexpr int16_t SETTINGS_CH_BOX_HEIGHT = 68;
+constexpr int16_t SETTINGS_CH_BOX_HEIGHT = 58;
+constexpr int16_t SETTINGS_CLEAR_BOX_HEIGHT = 44;
 constexpr size_t CHANNEL_GRID_COLS = 4;
 constexpr size_t CHANNEL_GRID_ROWS = NUM_CT_INPUTS / CHANNEL_GRID_COLS;
 constexpr size_t AMP_GRID_COLS = 3;
 constexpr size_t AMP_GRID_ROWS = (NUM_AMP_OPTIONS + AMP_GRID_COLS - 1) / AMP_GRID_COLS;
 constexpr size_t NUM_VOLTAGE_OPTIONS = 2;
+constexpr uint16_t SWAP_HOLD_MS = 500;
+constexpr size_t NO_SWAP_CHANNEL = NUM_CT_INPUTS;
 
 Timer displayDimTimer(DISPLAY_DIM_TIMEOUT_M * 60UL * 1000UL);
+Timer channelHoldTimer(SWAP_HOLD_MS);
 bool displayDimmed = false;
 std::array<bool, NUM_CT_INPUTS> lastPhysicalConnected = {};
 bool lastVoltageConnected = false;
 bool showingSettings = false;
 bool wasTouching = false;
 size_t selectedSettingsChannel = 0;
+size_t swapSourceChannel = NO_SWAP_CHANNEL;
+size_t heldChannel = NO_SWAP_CHANNEL;
+bool holdTriggeredSwap = false;
+int16_t settingsChannelHeaderY = 0;
 std::array<Rect16, NUM_CT_INPUTS> channelBoxRects = {};
 std::array<bool, NUM_CT_INPUTS> settingsChannelConnected = {};
 Rect16 labelBoxRect;
@@ -1424,6 +1642,7 @@ DisplayValue settingsLineVoltageField(
    TABLE_TEXT_SIZE,
    DisplayValue::Alignment::CENTER);
 Rect16 deviceLocationBoxRect;
+Rect16 clearBoxRect;
 Rect16 okBoxRect;
 
 ///
@@ -1481,7 +1700,20 @@ bool inRect(const Rect16& rect, int16_t x, int16_t y)
 
 ///
 /// <summary>
-/// Draws the static frame (heading, gear icon, and location/version footer)
+/// Redraws the telemetry Pause/Resume button if the main display is currently visible.
+/// </summary>
+///
+void refreshTelemetryButtonDisplay()
+{
+   if (displayReady && !showingSettings)
+   {
+      drawTelemetryButton();
+   }
+}
+
+///
+/// <summary>
+/// Draws the static frame (heading, gear icon, telemetry toggle button, and location/version footer)
 /// for the main power view.
 /// </summary>
 ///
@@ -1492,6 +1724,7 @@ void drawMainFrame()
    sketch.arduino.setCursor(0, 0);
    sketch.arduino.println("Power", Color::HEADING);
    drawGear();
+   drawTelemetryButton();
    drawFooter();
    displayedLineVoltage = NAN;
    displayedDerivedCount = powerSensor.derivedChannelCount();
@@ -1526,36 +1759,191 @@ void drawEditIcon(int16_t cx, int16_t cy, Color color)
 
 ///
 /// <summary>
+/// Draws the section label above the 4x4 channel grid, showing either the hold-to-swap
+/// hint or an active swap prompt naming the source channel.
+/// </summary>
+///
+void drawSettingsChannelHeader()
+{
+   const int16_t headerH = sketch.arduino.charH(FOOTER_SIZE);
+   sketch.arduino.display.fillRect(
+      SETTINGS_MARGIN_X,
+      settingsChannelHeaderY,
+      sketch.arduino.width() - 2 * SETTINGS_MARGIN_X,
+      headerH,
+      static_cast<uint16_t>(Color::BLACK));
+   sketch.arduino.setTextSize(FOOTER_SIZE);
+   sketch.arduino.setCursor(SETTINGS_MARGIN_X, settingsChannelHeaderY);
+   if (swapSourceChannel != NO_SWAP_CHANNEL)
+   {
+      String prompt = "Tap target to swap with Ch " + String(swapSourceChannel + 1);
+      sketch.arduino.println(prompt.c_str(), Color::ORANGE);
+   }
+   else
+   {
+      sketch.arduino.println("Channel (hold to swap)", Color::SUB_LABEL);
+   }
+}
+
+///
+/// <summary>
 /// Draws a single channel box in the settings 4x4 grid. Border and channel number are white
 /// when a CT is physically plugged in, or gray when unplugged, regardless of label assignment.
+/// When a channel is armed as the swap source, it is highlighted in orange.
 /// </summary>
 /// <param name="index">Channel index (0 to 15).</param>
 ///
 void drawSettingsChannelBox(size_t index)
 {
    const Rect16& rect = channelBoxRects[index];
+   const bool isSwapSource = (index == swapSourceChannel);
    const bool selected = (index == selectedSettingsChannel);
    const bool configured = (ctLocations[index][0] != '\0');
    const bool connected = powerSensor.isPhysicallyConnected(index);
    settingsChannelConnected[index] = connected;
 
-   const Color bg = selected ? Color::DARKGREEN : (configured ? Color::DARKBLUE : Color::BLACK);
-   const Color fg = connected ? Color::WHITE : Color::GRAY;
+   const Color bg = isSwapSource ? Color::DARKORANGE : (selected ? Color::DARKGREEN : (configured ? Color::DARKBLUE : Color::BLACK));
+   const Color border = isSwapSource ? Color::WHITE : (connected ? Color::WHITE : Color::GRAY);
+   const Color text = isSwapSource ? Color::BLACK : border;
 
    sketch.arduino.display.fillRoundRect(rect.left(), rect.top(), rect.width, rect.height, SETTINGS_CORNER_RADIUS, static_cast<uint16_t>(bg));
-   sketch.arduino.display.drawRoundRect(rect.left(), rect.top(), rect.width, rect.height, SETTINGS_CORNER_RADIUS, static_cast<uint16_t>(fg));
-   if (selected)
+   sketch.arduino.display.drawRoundRect(rect.left(), rect.top(), rect.width, rect.height, SETTINGS_CORNER_RADIUS, static_cast<uint16_t>(border));
+   if (selected || isSwapSource)
    {
-      sketch.arduino.display.drawRoundRect(rect.left() + 1, rect.top() + 1, rect.width - 2, rect.height - 2, SETTINGS_CORNER_RADIUS, static_cast<uint16_t>(fg));
+      sketch.arduino.display.drawRoundRect(rect.left() + 1, rect.top() + 1, rect.width - 2, rect.height - 2, SETTINGS_CORNER_RADIUS, static_cast<uint16_t>(border));
    }
 
    sketch.arduino.setTextSize(TABLE_TEXT_SIZE);
    const int16_t chNumH = sketch.arduino.charH(TABLE_TEXT_SIZE);
    String numStr = String(index + 1);
-   sketch.arduino.display.setTextColor(static_cast<uint16_t>(fg), static_cast<uint16_t>(bg));
+   sketch.arduino.display.setTextColor(static_cast<uint16_t>(text), static_cast<uint16_t>(bg));
    const int16_t tw = sketch.arduino.display.textWidth(numStr.c_str());
    sketch.arduino.display.setCursor(rect.left() + (rect.width - tw) / 2, rect.top() + (rect.height - chNumH) / 2);
    sketch.arduino.display.print(numStr.c_str());
+}
+
+///
+/// <summary>
+/// Draws the selected channel's editable name box with an inline edit icon.
+/// </summary>
+///
+void drawSettingsLabelBox()
+{
+   sketch.arduino.display.fillRoundRect(
+      labelBoxRect.left(),
+      labelBoxRect.top(),
+      labelBoxRect.width,
+      labelBoxRect.height,
+      SETTINGS_CORNER_RADIUS,
+      static_cast<uint16_t>(Color::DARKBLUE));
+   sketch.arduino.display.drawRoundRect(
+      labelBoxRect.left(),
+      labelBoxRect.top(),
+      labelBoxRect.width,
+      labelBoxRect.height,
+      SETTINGS_CORNER_RADIUS,
+      static_cast<uint16_t>(Color::WHITE));
+
+   const bool hasLoc = ctLocations[selectedSettingsChannel][0] != '\0';
+   const char* locText = hasLoc ? ctLocations[selectedSettingsChannel] : "(tap to set)";
+   const Color locColor = hasLoc ? Color::WHITE : Color::LIGHTGRAY;
+   sketch.arduino.setTextSize(TABLE_TEXT_SIZE);
+   sketch.arduino.display.setTextColor(static_cast<uint16_t>(locColor), static_cast<uint16_t>(Color::DARKBLUE));
+   const int16_t locTw = sketch.arduino.display.textWidth(locText);
+   int16_t locTx = labelBoxRect.left() + (labelBoxRect.width - locTw) / 2;
+   if (locTx < labelBoxRect.left() + 12)
+   {
+      locTx = labelBoxRect.left() + 12;
+   }
+   sketch.arduino.display.setCursor(locTx, labelBoxRect.top() + (labelBoxRect.height - sketch.arduino.charH(TABLE_TEXT_SIZE)) / 2);
+   sketch.arduino.display.print(locText);
+   drawEditIcon(labelBoxRect.right() - 24, labelBoxRect.top() + labelBoxRect.height / 2, Color::LIGHTGRAY);
+}
+
+///
+/// <summary>
+/// Draws a single CT type preset button in the settings grid.
+/// </summary>
+/// <param name="index">Preset index (0 to NUM_AMP_OPTIONS - 1).</param>
+///
+void drawSettingsAmpBox(size_t index)
+{
+   const Rect16& rect = ampBoxRects[index];
+   const bool selected = (ctTypeIndices[selectedSettingsChannel] == index);
+   const Color bg = selected ? Color::DARKGREEN : Color::BLUE;
+   const Color border = selected ? Color::WHITE : Color::GRAY;
+
+   sketch.arduino.display.fillRoundRect(rect.left(), rect.top(), rect.width, rect.height, SETTINGS_CORNER_RADIUS, static_cast<uint16_t>(bg));
+   sketch.arduino.display.drawRoundRect(rect.left(), rect.top(), rect.width, rect.height, SETTINGS_CORNER_RADIUS, static_cast<uint16_t>(border));
+   if (selected)
+   {
+      sketch.arduino.display.drawRoundRect(rect.left() + 1, rect.top() + 1, rect.width - 2, rect.height - 2, SETTINGS_CORNER_RADIUS, static_cast<uint16_t>(border));
+   }
+
+   const char* label = CT_TYPE_TABLE[index].displayName;
+   uint8_t labelTextSize = TABLE_TEXT_SIZE;
+   sketch.arduino.setTextSize(labelTextSize);
+   int16_t tw = sketch.arduino.display.textWidth(label);
+   if (tw > rect.width - 8)
+   {
+      labelTextSize = FOOTER_SIZE;
+      sketch.arduino.setTextSize(labelTextSize);
+      tw = sketch.arduino.display.textWidth(label);
+   }
+
+   const int16_t labelTextH = sketch.arduino.charH(labelTextSize);
+   sketch.arduino.display.setTextColor(static_cast<uint16_t>(Color::WHITE), static_cast<uint16_t>(bg));
+   sketch.arduino.display.setCursor(rect.left() + (rect.width - tw) / 2, rect.top() + (rect.height - labelTextH) / 2);
+   sketch.arduino.display.print(label);
+}
+
+///
+/// <summary>
+/// Draws a single 120V/240V circuit voltage toggle button in the settings view.
+/// </summary>
+/// <param name="index">Voltage option index (0 = 120V, 1 = 240V).</param>
+///
+void drawSettingsVoltageBox(size_t index)
+{
+   constexpr std::array<const char*, NUM_VOLTAGE_OPTIONS> VOLTAGE_LABELS = { "120V", "240V" };
+   const Rect16& rect = voltageBoxRects[index];
+   const bool selected = (ct240V[selectedSettingsChannel] == (index == 1));
+   const Color bg = selected ? Color::DARKGREEN : Color::BLUE;
+   const Color border = selected ? Color::WHITE : Color::GRAY;
+
+   sketch.arduino.display.fillRoundRect(rect.left(), rect.top(), rect.width, rect.height, SETTINGS_CORNER_RADIUS, static_cast<uint16_t>(bg));
+   sketch.arduino.display.drawRoundRect(rect.left(), rect.top(), rect.width, rect.height, SETTINGS_CORNER_RADIUS, static_cast<uint16_t>(border));
+   if (selected)
+   {
+      sketch.arduino.display.drawRoundRect(rect.left() + 1, rect.top() + 1, rect.width - 2, rect.height - 2, SETTINGS_CORNER_RADIUS, static_cast<uint16_t>(border));
+   }
+
+   sketch.arduino.setTextSize(TABLE_TEXT_SIZE);
+   const int16_t voltTextH = sketch.arduino.charH(TABLE_TEXT_SIZE);
+   const char* label = VOLTAGE_LABELS[index];
+   const int16_t tw = sketch.arduino.display.textWidth(label);
+   sketch.arduino.display.setTextColor(static_cast<uint16_t>(Color::WHITE), static_cast<uint16_t>(bg));
+   sketch.arduino.display.setCursor(rect.left() + (rect.width - tw) / 2, rect.top() + (rect.height - voltTextH) / 2);
+   sketch.arduino.display.print(label);
+}
+
+///
+/// <summary>
+/// Redraws all detail controls (name box, CT type buttons, and voltage buttons) for the
+/// currently selected channel without clearing the screen.
+/// </summary>
+///
+void drawSettingsSelectedChannelDetails()
+{
+   drawSettingsLabelBox();
+   for (size_t i = 0; i < NUM_AMP_OPTIONS; i++)
+   {
+      drawSettingsAmpBox(i);
+   }
+   for (size_t i = 0; i < NUM_VOLTAGE_OPTIONS; i++)
+   {
+      drawSettingsVoltageBox(i);
+   }
 }
 
 ///
@@ -1650,7 +2038,8 @@ void drawSettingsLineVoltageBox(bool redrawFrame = false)
 ///
 /// <summary>
 /// Draws the touch configuration view:
-/// - Top row: "Configure" heading and tappable AC line voltage calibration box.
+/// - Top row: "Configure" heading and tappable AC line voltage calibration box,
+///   followed by a "Clear All" button to reset all channel settings.
 /// - Upper portion: 16 channel squares (4x4 grid) with plugged-in CTs shown in white and
 ///   the selected channel highlighted.
 /// - Middle portion: the selected channel's editable location label, CT type preset buttons,
@@ -1680,11 +2069,22 @@ void drawSettingsView()
    settingsLineVoltage = NAN;
    drawSettingsLineVoltageBox(true);
 
+   // Full-width Clear All button directly below the heading, well separated from OK
+   clearBoxRect = Rect16(SETTINGS_MARGIN_X, y, contentW, SETTINGS_CLEAR_BOX_HEIGHT);
+   sketch.arduino.display.fillRoundRect(clearBoxRect.left(), clearBoxRect.top(), clearBoxRect.width, clearBoxRect.height, SETTINGS_CORNER_RADIUS, static_cast<uint16_t>(Color::DARKRED));
+   sketch.arduino.display.drawRoundRect(clearBoxRect.left(), clearBoxRect.top(), clearBoxRect.width, clearBoxRect.height, SETTINGS_CORNER_RADIUS, static_cast<uint16_t>(Color::WHITE));
+   sketch.arduino.setTextSize(TABLE_TEXT_SIZE);
+   const int16_t clearTextH = sketch.arduino.charH(TABLE_TEXT_SIZE);
+   const int16_t clearTw = sketch.arduino.display.textWidth("Clear All");
+   sketch.arduino.display.setTextColor(static_cast<uint16_t>(Color::WHITE), static_cast<uint16_t>(Color::DARKRED));
+   sketch.arduino.display.setCursor(clearBoxRect.left() + (clearBoxRect.width - clearTw) / 2, clearBoxRect.top() + (clearBoxRect.height - clearTextH) / 2);
+   sketch.arduino.display.print("Clear All");
+   y += SETTINGS_CLEAR_BOX_HEIGHT + 2 * SETTINGS_GAP;
+
    // Upper portion: 16 channel boxes (4 columns x 4 rows) for channels 1-16
-   sketch.arduino.setTextSize(FOOTER_SIZE);
-   sketch.arduino.setCursor(SETTINGS_MARGIN_X, y);
-   sketch.arduino.println("Channel", Color::SUB_LABEL);
-   y = sketch.arduino.getCursorY() + 4;
+   settingsChannelHeaderY = y;
+   drawSettingsChannelHeader();
+   y = settingsChannelHeaderY + sketch.arduino.charH(FOOTER_SIZE) + 4;
 
    const int16_t chBoxW = (contentW - static_cast<int16_t>(CHANNEL_GRID_COLS - 1) * SETTINGS_GAP) / static_cast<int16_t>(CHANNEL_GRID_COLS);
    const int16_t chBoxH = SETTINGS_CH_BOX_HEIGHT;
@@ -1704,23 +2104,7 @@ void drawSettingsView()
    // Selected channel's name field with inline edit icon
    const int16_t labelBoxH = sketch.arduino.charH(TABLE_TEXT_SIZE) + 28;
    labelBoxRect = Rect16(SETTINGS_MARGIN_X, y, contentW, labelBoxH);
-   sketch.arduino.display.fillRoundRect(labelBoxRect.left(), labelBoxRect.top(), labelBoxRect.width, labelBoxRect.height, SETTINGS_CORNER_RADIUS, static_cast<uint16_t>(Color::DARKBLUE));
-   sketch.arduino.display.drawRoundRect(labelBoxRect.left(), labelBoxRect.top(), labelBoxRect.width, labelBoxRect.height, SETTINGS_CORNER_RADIUS, static_cast<uint16_t>(Color::WHITE));
-
-   const bool hasLoc = ctLocations[selectedSettingsChannel][0] != '\0';
-   const char* locText = hasLoc ? ctLocations[selectedSettingsChannel] : "(tap to set)";
-   const Color locColor = hasLoc ? Color::WHITE : Color::LIGHTGRAY;
-   sketch.arduino.setTextSize(TABLE_TEXT_SIZE);
-   sketch.arduino.display.setTextColor(static_cast<uint16_t>(locColor), static_cast<uint16_t>(Color::DARKBLUE));
-   const int16_t locTw = sketch.arduino.display.textWidth(locText);
-   int16_t locTx = labelBoxRect.left() + (labelBoxRect.width - locTw) / 2;
-   if (locTx < labelBoxRect.left() + 12)
-   {
-      locTx = labelBoxRect.left() + 12;
-   }
-   sketch.arduino.display.setCursor(locTx, labelBoxRect.top() + (labelBoxRect.height - sketch.arduino.charH(TABLE_TEXT_SIZE)) / 2);
-   sketch.arduino.display.print(locText);
-   drawEditIcon(labelBoxRect.right() - 24, labelBoxRect.top() + labelBoxRect.height / 2, Color::LIGHTGRAY);
+   drawSettingsLabelBox();
 
    y += labelBoxH + 2 * SETTINGS_GAP;
 
@@ -1745,15 +2129,23 @@ void drawSettingsView()
    const bool hasDeviceLoc = sketch.location().length() > 0;
    const char* deviceLocText = hasDeviceLoc ? sketch.location().c_str() : "(tap to set)";
    const Color deviceLocColor = hasDeviceLoc ? Color::WHITE : Color::LIGHTGRAY;
-   sketch.arduino.setTextSize(TABLE_TEXT_SIZE);
+   uint8_t devLocTextSize = TABLE_TEXT_SIZE;
+   sketch.arduino.setTextSize(devLocTextSize);
+   int16_t devLocTw = sketch.arduino.display.textWidth(deviceLocText);
+   if (devLocTw > deviceLocationBoxRect.width - 48)
+   {
+      devLocTextSize = FOOTER_SIZE;
+      sketch.arduino.setTextSize(devLocTextSize);
+      devLocTw = sketch.arduino.display.textWidth(deviceLocText);
+   }
+   const int16_t devLocTextH = sketch.arduino.charH(devLocTextSize);
    sketch.arduino.display.setTextColor(static_cast<uint16_t>(deviceLocColor), static_cast<uint16_t>(Color::DARKBLUE));
-   const int16_t devLocTw = sketch.arduino.display.textWidth(deviceLocText);
-   int16_t devLocTx = deviceLocationBoxRect.left() + (deviceLocationBoxRect.width - devLocTw) / 2;
+   int16_t devLocTx = deviceLocationBoxRect.left() + (deviceLocationBoxRect.width - 34 - devLocTw) / 2;
    if (devLocTx < deviceLocationBoxRect.left() + 12)
    {
       devLocTx = deviceLocationBoxRect.left() + 12;
    }
-   sketch.arduino.display.setCursor(devLocTx, deviceLocationBoxRect.top() + (deviceLocationBoxRect.height - sketch.arduino.charH(TABLE_TEXT_SIZE)) / 2);
+   sketch.arduino.display.setCursor(devLocTx, deviceLocationBoxRect.top() + (deviceLocationBoxRect.height - devLocTextH) / 2);
    sketch.arduino.display.print(deviceLocText);
    drawEditIcon(deviceLocationBoxRect.right() - 24, deviceLocationBoxRect.top() + deviceLocationBoxRect.height / 2, Color::LIGHTGRAY);
 
@@ -1791,33 +2183,7 @@ void drawSettingsView()
       const int16_t bx = SETTINGS_MARGIN_X + static_cast<int16_t>(col) * (ampBoxW + SETTINGS_GAP);
       const int16_t by = y + static_cast<int16_t>(row) * (ampBoxH + SETTINGS_GAP);
       ampBoxRects[i] = Rect16(bx, by, ampBoxW, ampBoxH);
-
-      const bool selected = (ctTypeIndices[selectedSettingsChannel] == i);
-      const Color bg = selected ? Color::DARKGREEN : Color::BLUE;
-      const Color border = selected ? Color::WHITE : Color::GRAY;
-
-      sketch.arduino.display.fillRoundRect(bx, by, ampBoxW, ampBoxH, SETTINGS_CORNER_RADIUS, static_cast<uint16_t>(bg));
-      sketch.arduino.display.drawRoundRect(bx, by, ampBoxW, ampBoxH, SETTINGS_CORNER_RADIUS, static_cast<uint16_t>(border));
-      if (selected)
-      {
-         sketch.arduino.display.drawRoundRect(bx + 1, by + 1, ampBoxW - 2, ampBoxH - 2, SETTINGS_CORNER_RADIUS, static_cast<uint16_t>(border));
-      }
-
-      const char* label = CT_TYPE_TABLE[i].displayName;
-      uint8_t labelTextSize = TABLE_TEXT_SIZE;
-      sketch.arduino.setTextSize(labelTextSize);
-      int16_t tw = sketch.arduino.display.textWidth(label);
-      if (tw > ampBoxW - 8)
-      {
-         labelTextSize = FOOTER_SIZE;
-         sketch.arduino.setTextSize(labelTextSize);
-         tw = sketch.arduino.display.textWidth(label);
-      }
-
-      const int16_t labelTextH = sketch.arduino.charH(labelTextSize);
-      sketch.arduino.display.setTextColor(static_cast<uint16_t>(Color::WHITE), static_cast<uint16_t>(bg));
-      sketch.arduino.display.setCursor(bx + (ampBoxW - tw) / 2, by + (ampBoxH - labelTextH) / 2);
-      sketch.arduino.display.print(label);
+      drawSettingsAmpBox(i);
    }
 
    y += static_cast<int16_t>(AMP_GRID_ROWS) * ampBoxH + static_cast<int16_t>(AMP_GRID_ROWS - 1) * SETTINGS_GAP + 2 * SETTINGS_GAP;
@@ -1827,33 +2193,14 @@ void drawSettingsView()
    sketch.arduino.println("Voltage", Color::SUB_LABEL);
    y = sketch.arduino.getCursorY() + 4;
 
-   constexpr std::array<const char*, NUM_VOLTAGE_OPTIONS> VOLTAGE_LABELS = { "120V", "240V" };
    const int16_t voltBoxW = (contentW - static_cast<int16_t>(NUM_VOLTAGE_OPTIONS - 1) * SETTINGS_GAP) / static_cast<int16_t>(NUM_VOLTAGE_OPTIONS);
    const int16_t voltBoxH = optionBoxH;
-   sketch.arduino.setTextSize(TABLE_TEXT_SIZE);
-   const int16_t voltTextH = sketch.arduino.charH(TABLE_TEXT_SIZE);
 
    for (size_t i = 0; i < NUM_VOLTAGE_OPTIONS; i++)
    {
       const int16_t bx = SETTINGS_MARGIN_X + static_cast<int16_t>(i) * (voltBoxW + SETTINGS_GAP);
       voltageBoxRects[i] = Rect16(bx, y, voltBoxW, voltBoxH);
-
-      const bool selected = (ct240V[selectedSettingsChannel] == (i == 1));
-      const Color bg = selected ? Color::DARKGREEN : Color::BLUE;
-      const Color border = selected ? Color::WHITE : Color::GRAY;
-
-      sketch.arduino.display.fillRoundRect(bx, y, voltBoxW, voltBoxH, SETTINGS_CORNER_RADIUS, static_cast<uint16_t>(bg));
-      sketch.arduino.display.drawRoundRect(bx, y, voltBoxW, voltBoxH, SETTINGS_CORNER_RADIUS, static_cast<uint16_t>(border));
-      if (selected)
-      {
-         sketch.arduino.display.drawRoundRect(bx + 1, y + 1, voltBoxW - 2, voltBoxH - 2, SETTINGS_CORNER_RADIUS, static_cast<uint16_t>(border));
-      }
-
-      const char* label = VOLTAGE_LABELS[i];
-      const int16_t tw = sketch.arduino.display.textWidth(label);
-      sketch.arduino.display.setTextColor(static_cast<uint16_t>(Color::WHITE), static_cast<uint16_t>(bg));
-      sketch.arduino.display.setCursor(bx + (voltBoxW - tw) / 2, y + (voltBoxH - voltTextH) / 2);
-      sketch.arduino.display.print(label);
+      drawSettingsVoltageBox(i);
    }
 
    sketch.arduino.setTextSize(TABLE_TEXT_SIZE);
@@ -1982,6 +2329,28 @@ void editChannelLocationTouch(size_t ch)
 
 ///
 /// <summary>
+/// Prompts for confirmation on the touch display before clearing all channel names,
+/// CT types, and 120V/240V settings back to their defaults.
+/// </summary>
+///
+void clearAllSettingsTouch()
+{
+   bool cancelled = false;
+   bool confirmed = sketch.arduino.promptTouchYesNo(
+      "Clear all channels?",
+      false,
+      SETTINGS_PROMPT_TIMEOUT_M * 60UL * 1000UL,
+      true,
+      &cancelled);
+   if (!cancelled && confirmed)
+   {
+      clearAllChannelSettings();
+      selectedSettingsChannel = 0;
+   }
+}
+
+///
+/// <summary>
 /// Redraws the settings view when its selected channel's CT preset changes remotely.
 /// </summary>
 /// <param name="inputIndex">Channel index (0 to 15).</param>
@@ -1990,7 +2359,7 @@ void refreshCtSettingsDisplay(size_t inputIndex)
 {
    if (displayReady && showingSettings && selectedSettingsChannel == inputIndex)
    {
-      drawSettingsView();
+      drawSettingsSelectedChannelDetails();
    }
 }
 
@@ -2074,7 +2443,7 @@ void updateDisplay()
    if (powerSensor.derivedChannelCount() != displayedDerivedCount)
    {
       int16_t headingHeight = sketch.arduino.charH(HEADER_SIZE);
-      int16_t clearBottom = sketch.arduino.height() - sketch.arduino.charH(FOOTER_SIZE);
+      int16_t clearBottom = computeTelemetryButtonRect().top();
       sketch.arduino.display.fillRect(
          0,
          headingHeight,
@@ -2133,7 +2502,7 @@ void updateDisplay()
 ///
 /// <summary>
 /// Polls capacitive touch input and sensor plug/unplug state to dim the backlight after
-/// inactivity, wake to full brightness on touch or plug/unplug activity, swap between
+/// inactivity, wake to active brightness on touch or plug/unplug activity, swap between
 /// Watts and Amps on the main view, and open/close the gear settings view to edit channel
 /// settings.
 /// </summary>
@@ -2168,7 +2537,7 @@ void handleTouch()
       displayDimTimer.reset();
       if (displayDimmed)
       {
-         sketch.arduino.displayOn();
+         sketch.arduino.displayLevel(DISPLAY_ON_LEVEL);
          displayDimmed = false;
       }
    }
@@ -2182,9 +2551,30 @@ void handleTouch()
    {
       displayDimTimer.reset();
    }
+   else
+   {
+      heldChannel = NO_SWAP_CHANNEL;
+      holdTriggeredSwap = false;
+   }
 
    if (!tapped)
    {
+      if (touched && showingSettings && !displayDimmed && heldChannel != NO_SWAP_CHANNEL && !holdTriggeredSwap)
+      {
+         if (!inRect(channelBoxRects[heldChannel], tp.x, tp.y))
+         {
+            heldChannel = NO_SWAP_CHANNEL;
+         }
+         else if (channelHoldTimer.ready())
+         {
+            swapSourceChannel = heldChannel;
+            holdTriggeredSwap = true;
+            drawSettingsChannelHeader();
+            drawSettingsChannelBox(swapSourceChannel);
+         }
+         return;
+      }
+
       if (!displayDimmed && displayDimTimer.ready())
       {
          sketch.arduino.displayLevel(DISPLAY_DIM_LEVEL);
@@ -2195,7 +2585,7 @@ void handleTouch()
 
    if (displayDimmed)
    {
-      sketch.arduino.displayOn();
+      sketch.arduino.displayLevel(DISPLAY_ON_LEVEL);
       displayDimmed = false;
       return;
    }
@@ -2204,8 +2594,15 @@ void handleTouch()
    {
       if (onGear(tp.x, tp.y))
       {
+         swapSourceChannel = NO_SWAP_CHANNEL;
+         heldChannel = NO_SWAP_CHANNEL;
+         holdTriggeredSwap = false;
          showingSettings = true;
          drawSettingsView();
+      }
+      else if (inRect(telemetryButtonRect, tp.x, tp.y))
+      {
+         saveTelemetryEnabled(!telemetryEnabled);
       }
       else
       {
@@ -2215,11 +2612,101 @@ void handleTouch()
       return;
    }
 
+   for (size_t i = 0; i < NUM_CT_INPUTS; i++)
+   {
+      if (inRect(channelBoxRects[i], tp.x, tp.y))
+      {
+         if (swapSourceChannel != NO_SWAP_CHANNEL)
+         {
+            size_t sourceCh = swapSourceChannel;
+            swapSourceChannel = NO_SWAP_CHANNEL;
+            heldChannel = NO_SWAP_CHANNEL;
+            if (sourceCh != i)
+            {
+               size_t prevSelected = selectedSettingsChannel;
+               swapChannels(sourceCh, i);
+               selectedSettingsChannel = i;
+               drawSettingsChannelHeader();
+               drawSettingsChannelBox(sourceCh);
+               drawSettingsChannelBox(i);
+               if (prevSelected != sourceCh && prevSelected != i)
+               {
+                  drawSettingsChannelBox(prevSelected);
+               }
+               drawSettingsSelectedChannelDetails();
+            }
+            else
+            {
+               drawSettingsChannelHeader();
+               drawSettingsChannelBox(sourceCh);
+            }
+            return;
+         }
+
+         heldChannel = i;
+         holdTriggeredSwap = false;
+         channelHoldTimer.reset();
+         if (selectedSettingsChannel != i)
+         {
+            size_t prevChannel = selectedSettingsChannel;
+            uint8_t prevCtType = ctTypeIndices[prevChannel];
+            bool prev240V = ct240V[prevChannel];
+            selectedSettingsChannel = i;
+            drawSettingsChannelBox(prevChannel);
+            drawSettingsChannelBox(i);
+            drawSettingsLabelBox();
+
+            uint8_t newCtType = ctTypeIndices[i];
+            if (prevCtType != newCtType)
+            {
+               if (prevCtType < NUM_AMP_OPTIONS)
+               {
+                  drawSettingsAmpBox(prevCtType);
+               }
+               if (newCtType < NUM_AMP_OPTIONS)
+               {
+                  drawSettingsAmpBox(newCtType);
+               }
+            }
+
+            if (prev240V != ct240V[i])
+            {
+               drawSettingsVoltageBox(0);
+               drawSettingsVoltageBox(1);
+            }
+         }
+         return;
+      }
+   }
+
+   if (swapSourceChannel != NO_SWAP_CHANNEL)
+   {
+      size_t prevSwap = swapSourceChannel;
+      swapSourceChannel = NO_SWAP_CHANNEL;
+      drawSettingsChannelHeader();
+      drawSettingsChannelBox(prevSwap);
+   }
+
    if (inRect(okBoxRect, tp.x, tp.y))
    {
+      heldChannel = NO_SWAP_CHANNEL;
+      holdTriggeredSwap = false;
       showingSettings = false;
       drawMainFrame();
       updateDisplay();
+      return;
+   }
+
+   if (inRect(clearBoxRect, tp.x, tp.y))
+   {
+      clearAllSettingsTouch();
+      while (sketch.arduino.display.getTouch(&tp) > 0)
+      {
+         delay(10);
+      }
+      wasTouching = false;
+      displayDimTimer.reset();
+      drawSettingsView();
       return;
    }
 
@@ -2234,19 +2721,6 @@ void handleTouch()
       displayDimTimer.reset();
       drawSettingsView();
       return;
-   }
-
-   for (size_t i = 0; i < NUM_CT_INPUTS; i++)
-   {
-      if (inRect(channelBoxRects[i], tp.x, tp.y))
-      {
-         if (selectedSettingsChannel != i)
-         {
-            selectedSettingsChannel = i;
-            drawSettingsView();
-         }
-         return;
-      }
    }
 
    if (inRect(labelBoxRect, tp.x, tp.y))
@@ -2281,8 +2755,13 @@ void handleTouch()
       {
          if (ctTypeIndices[selectedSettingsChannel] != i)
          {
+            uint8_t prevCtType = ctTypeIndices[selectedSettingsChannel];
             saveCtPreset(selectedSettingsChannel, i);
-            drawSettingsView();
+            if (prevCtType < NUM_AMP_OPTIONS)
+            {
+               drawSettingsAmpBox(prevCtType);
+            }
+            drawSettingsAmpBox(i);
          }
          return;
       }
@@ -2296,7 +2775,8 @@ void handleTouch()
          if (ct240V[selectedSettingsChannel] != want240V)
          {
             saveCt240V(selectedSettingsChannel, want240V);
-            drawSettingsView();
+            drawSettingsVoltageBox(0);
+            drawSettingsVoltageBox(1);
          }
          return;
       }
@@ -2320,6 +2800,7 @@ void setup()
    sketch.arduino.setRotation(DisplayRotation::PORTRAIT_FLIP);
 
    sketch.begin();
+   sketch.arduino.displayLevel(DISPLAY_ON_LEVEL);
    sketch.completeInitialization();
 
    // Draw static heading and footer after completeInitialization() clears the startup screen
@@ -2334,6 +2815,7 @@ void setup()
    displayedDerivedCount = powerSensor.derivedChannelCount();
    valueStartY = computeTableStartY();
 
+   drawTelemetryButton();
    drawFooter();
 
    displayReady = true;
@@ -2354,20 +2836,23 @@ void loop()
    {
       updateDisplay();
 
-      for (size_t i = 0; i < NUM_CT_INPUTS; i++)
+      if (telemetryEnabled)
       {
-         if ((!hasPrimaryTelemetryChannel || i != primaryTelemetryChannel) && channelTopics[i][0] != '\0')
+         for (size_t i = 0; i < NUM_CT_INPUTS; i++)
          {
-            sketch.submit(channelTopics[i], powerSensor.watts(i));
+            if ((!hasPrimaryTelemetryChannel || i != primaryTelemetryChannel) && channelTopics[i][0] != '\0')
+            {
+               sketch.submit(channelTopics[i], powerSensor.watts(i));
+            }
          }
-      }
 
-      size_t numDerived = powerSensor.derivedChannelCount();
-      for (size_t d = 0; d < numDerived; d++)
-      {
-         if (derivedPowerTopics[d][0] != '\0')
+         size_t numDerived = powerSensor.derivedChannelCount();
+         for (size_t d = 0; d < numDerived; d++)
          {
-            sketch.submit(derivedPowerTopics[d], powerSensor.derivedWatts(d));
+            if (derivedPowerTopics[d][0] != '\0')
+            {
+               sketch.submit(derivedPowerTopics[d], powerSensor.derivedWatts(d));
+            }
          }
       }
    }
