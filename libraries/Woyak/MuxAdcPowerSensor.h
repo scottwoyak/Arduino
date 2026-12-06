@@ -10,9 +10,12 @@
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <iomanip>
+#include <sstream>
 
 #include "CT_Calibration.h"
 #include "PowerSensorBase.h"
+#include "Timer.h"
 #include "Util.h"
 
 ///
@@ -81,8 +84,17 @@ public:
 
 private:
    static constexpr double AC_LINE_FREQ_HZ = 60.0;
-   static constexpr double QUARTER_CYCLE_MICROS = 1000000.0 / (4.0 * AC_LINE_FREQ_HZ); // 4,166.67 micros (90 deg at 60 Hz)
-   static constexpr size_t VOLTAGE_HISTORY_SIZE = 16;
+   static constexpr double FULL_CYCLE_MICROS = 1000000.0 / AC_LINE_FREQ_HZ;      // 16,666.67 micros (360 deg at 60 Hz)
+   static constexpr double QUARTER_CYCLE_MICROS = FULL_CYCLE_MICROS / 4.0;       // 4,166.67 micros (90 deg at 60 Hz)
+   static constexpr double TWO_PI_AC_HZ_PER_MICROS = 2.0 * 3.14159265358979323846 * AC_LINE_FREQ_HZ * 1e-6;
+   static constexpr size_t VOLTAGE_HISTORY_SIZE = 32;
+   static constexpr double MAX_CLEAN_RESIDUAL_RATIO = 0.18;                      // Reject 50 ms slices whose non-60 Hz residual exceeds 18% of 60 Hz RMS
+   static constexpr double MAX_CLEAN_CREST_FACTOR = 1.72;                        // Reject 50 ms slices with peak/rms60Hz > 1.72 (pure sine = 1.414)
+   static constexpr uint8_t MAX_CONSECUTIVE_GLITCH_SLICES = 40;                  // 2.0 s fallback to rms60Hz if clean slices never occur
+   static constexpr uint8_t DISCONNECT_LOW_RMS_SLICES = 3;                       // 150 ms of low 60 Hz RMS before declaring AC voltage unplugged
+   static constexpr double MIN_VOLTAGE_DESPIKE_DEV_V = 0.045;                    // Minimum 1-cycle deviation (45 mV) to treat a sample as a glitch
+   static constexpr double VOLTAGE_DESPIKE_RMS_RATIO = 0.40;                     // Scale-proportional despike threshold (40% of clean voltage RMS)
+   static constexpr uint8_t MAX_CONSECUTIVE_DESPIKE_SAMPLES = 20;                // Cap substitution at 20 ms (>15 ms recovery tail) so real steps pass through
    static constexpr float DEG_TO_RAD_F = 0.01745329252f;
    static constexpr float RAD_TO_DEG_F = 57.295779513f;
    static constexpr float DEFAULT_PHASE_SHIFT_RAD = DEFAULT_PHASE_SHIFT_DEG * DEG_TO_RAD_F;
@@ -197,12 +209,24 @@ private:
 
    bool _voltHasPrev = false;
    double _voltPrevDV = 0.0;
+   double _voltPrevCos = 1.0;
+   double _voltPrevSin = 0.0;
    double _voltWinElapsedMicros = 0.0;
    double _voltWinSumDV = 0.0;
    double _voltWinSumDV2 = 0.0;
+   double _voltWinSumCos = 0.0;
+   double _voltWinSumSin = 0.0;
+   double _voltWinMinDV = 0.0;
+   double _voltWinMaxDV = 0.0;
    std::array<float, VOLTAGE_TRACE_SLICES> _voltTraceRms = {};
    size_t _voltTraceWriteIndex = 0;
    size_t _voltTraceCount = 0;
+   uint8_t _consecutiveGlitchSlices = 0;
+   uint8_t _consecutiveLowRmsSlices = 0;
+   uint8_t _consecutiveDespikes = 0;
+   volatile uint32_t _voltageCleanSlices = 0;
+   volatile uint32_t _voltageGlitchSlices = 0;
+   volatile uint32_t _voltageDespikedSamples = 0;
    volatile float _voltageDcVolts = 0.0f;
    volatile float _voltageRmsVolts = 0.0f;
    volatile bool _voltageConnected = false;
@@ -210,6 +234,13 @@ private:
    uint32_t _sampleCounter = 0;
    uint32_t _lastRateMillis = 0;
    volatile uint32_t _samplesPerSec = 0;
+
+   static constexpr size_t VOLTAGE_WAVE_SAMPLES = 100;
+   std::array<float, VOLTAGE_WAVE_SAMPLES> _waveVolts = {};
+   std::array<uint16_t, VOLTAGE_WAVE_SAMPLES> _waveDtMicros = {};
+   volatile size_t _waveCount = 0;
+   volatile bool _waveCapturing = false;
+   volatile bool _waveReady = false;
 
    ///
    /// <summary>
@@ -279,51 +310,39 @@ private:
    {
       _voltHasPrev = false;
       _voltPrevDV = 0.0;
+      _voltPrevCos = 1.0;
+      _voltPrevSin = 0.0;
       _voltWinElapsedMicros = 0.0;
       _voltWinSumDV = 0.0;
       _voltWinSumDV2 = 0.0;
+      _voltWinSumCos = 0.0;
+      _voltWinSumSin = 0.0;
+      _voltWinMinDV = 0.0;
+      _voltWinMaxDV = 0.0;
       _voltageHistoryHead = 0;
       _voltageHistoryCount = 0;
+      _consecutiveDespikes = 0;
    }
 
    ///
    /// <summary>
-   /// Records the latest mid-rail-referenced voltage sample and linearly interpolates the
-   /// voltage waveform delayed by 1/4 of a 60 Hz cycle (4,166.67 micros = 90 degrees).
+   /// Linearly interpolates the recorded voltage history at the requested look-back delay.
    /// </summary>
-   /// <param name="nowMicros">Timestamp of the current sample in microseconds.</param>
-   /// <param name="dv">Current mid-rail-referenced voltage sample.</param>
-   /// <param name="outDvQuarter">Receives the interpolated 90-degree delayed voltage sample.</param>
-   /// <returns>True once at least 1/4 cycle of continuous voltage history is available.</returns>
+   /// <param name="nowMicros">Current sample timestamp in microseconds.</param>
+   /// <param name="delayMicros">Look-back delay in microseconds (e.g. 1/4 cycle or 1 full cycle).</param>
+   /// <param name="outDv">Receives the interpolated mid-rail-referenced voltage sample.</param>
+   /// <returns>True if continuous voltage history spans the requested delay.</returns>
    ///
-   bool _recordAndInterpolateQuarterCycleVoltage(int64_t nowMicros, double dv, double* outDvQuarter)
+   bool _interpolateVoltageHistory(int64_t nowMicros, double delayMicros, double* outDv) const
    {
-      ASSERT(outDvQuarter != nullptr);
+      ASSERT(outDv != nullptr);
 
-      if (_voltageHistoryCount > 0)
-      {
-         size_t prevIdx = (_voltageHistoryHead + VOLTAGE_HISTORY_SIZE - 1) % VOLTAGE_HISTORY_SIZE;
-         int64_t gapMicros = nowMicros - _voltageHistory[prevIdx].timeMicros;
-         if (gapMicros <= 0 || gapMicros > static_cast<int64_t>(MAX_VALID_DT_MICROS))
-         {
-            _voltageHistoryHead = 0;
-            _voltageHistoryCount = 0;
-         }
-      }
-
-      _voltageHistory[_voltageHistoryHead] = { nowMicros, dv };
-      _voltageHistoryHead = (_voltageHistoryHead + 1) % VOLTAGE_HISTORY_SIZE;
-      if (_voltageHistoryCount < VOLTAGE_HISTORY_SIZE)
-      {
-         _voltageHistoryCount++;
-      }
-
-      if (_voltageHistoryCount < 6)
+      if (_voltageHistoryCount < 2)
       {
          return false;
       }
 
-      double targetMicros = static_cast<double>(nowMicros) - QUARTER_CYCLE_MICROS;
+      double targetMicros = static_cast<double>(nowMicros) - delayMicros;
       for (size_t age = 1; age < _voltageHistoryCount; age++)
       {
          size_t newerIdx = (_voltageHistoryHead + VOLTAGE_HISTORY_SIZE - age) % VOLTAGE_HISTORY_SIZE;
@@ -339,12 +358,90 @@ private:
             }
 
             double frac = (targetMicros - static_cast<double>(olderPt.timeMicros)) / spanMicros;
-            *outDvQuarter = olderPt.dv + frac * (newerPt.dv - olderPt.dv);
+            *outDv = olderPt.dv + frac * (newerPt.dv - olderPt.dv);
             return true;
          }
       }
 
       return false;
+   }
+
+   ///
+   /// <summary>
+   /// Suppresses transient ZMPT101B spikes and their 10-15 ms recovery tails for CT real-power
+   /// integration by substituting the phase-locked sample from 1 AC cycle (16.667 ms) earlier,
+   /// records the clean sample in the delay buffer, and interpolates the 90-degree delayed value.
+   /// </summary>
+   /// <param name="nowMicros">Timestamp of the current sample in microseconds.</param>
+   /// <param name="dvRaw">Raw mid-rail-referenced voltage sample.</param>
+   /// <param name="outDvClean">Receives the despiked mid-rail-referenced voltage sample.</param>
+   /// <param name="outDvQuarter">Receives the interpolated 90-degree delayed voltage sample.</param>
+   /// <returns>True once at least 1/4 cycle of continuous voltage history is available.</returns>
+   ///
+   bool _despikeAndInterpolateVoltage(
+      int64_t nowMicros,
+      double dvRaw,
+      double* outDvClean,
+      double* outDvQuarter)
+   {
+      ASSERT(outDvClean != nullptr);
+      ASSERT(outDvQuarter != nullptr);
+
+      if (_voltageHistoryCount > 0)
+      {
+         size_t prevIdx = (_voltageHistoryHead + VOLTAGE_HISTORY_SIZE - 1) % VOLTAGE_HISTORY_SIZE;
+         int64_t gapMicros = nowMicros - _voltageHistory[prevIdx].timeMicros;
+         if (gapMicros <= 0 || gapMicros > static_cast<int64_t>(MAX_VALID_DT_MICROS))
+         {
+            _voltageHistoryHead = 0;
+            _voltageHistoryCount = 0;
+            _consecutiveDespikes = 0;
+         }
+      }
+
+      double dvClean = dvRaw;
+      double dvPrevCycle = 0.0;
+      if (_voltageConnected &&
+          _voltageCleanSlices > 0 &&
+          _interpolateVoltageHistory(nowMicros, FULL_CYCLE_MICROS, &dvPrevCycle))
+      {
+         double cleanMeanDV = static_cast<double>(_voltageDcVolts) - NOMINAL_MIDRAIL_V;
+         double cleanRmsV = static_cast<double>(_voltageRmsVolts);
+         bool prevInEnvelope = std::fabs(dvPrevCycle - cleanMeanDV) <= (cleanRmsV * MAX_CLEAN_CREST_FACTOR);
+         double maxDev = std::max(MIN_VOLTAGE_DESPIKE_DEV_V, cleanRmsV * VOLTAGE_DESPIKE_RMS_RATIO);
+
+         if (prevInEnvelope &&
+             std::fabs(dvRaw - dvPrevCycle) > maxDev &&
+             _consecutiveDespikes < MAX_CONSECUTIVE_DESPIKE_SAMPLES)
+         {
+            dvClean = dvPrevCycle;
+            _consecutiveDespikes++;
+            _voltageDespikedSamples = _voltageDespikedSamples + 1;
+         }
+         else
+         {
+            _consecutiveDespikes = 0;
+         }
+      }
+      else
+      {
+         _consecutiveDespikes = 0;
+      }
+
+      _voltageHistory[_voltageHistoryHead] = { nowMicros, dvClean };
+      _voltageHistoryHead = (_voltageHistoryHead + 1) % VOLTAGE_HISTORY_SIZE;
+      if (_voltageHistoryCount < VOLTAGE_HISTORY_SIZE)
+      {
+         _voltageHistoryCount++;
+      }
+
+      *outDvClean = dvClean;
+      if (_voltageHistoryCount < 6)
+      {
+         return false;
+      }
+
+      return _interpolateVoltageHistory(nowMicros, QUARTER_CYCLE_MICROS, outDvQuarter);
    }
 
    ///
@@ -662,11 +759,41 @@ private:
 
    ///
    /// <summary>
-   /// Integrates every voltage sample using time-weighted trapezoidal integration across exact
-   /// 50,000 us (3.0000 cycles at 60 Hz) windows and smooths across a 1.2 s rolling buffer so
-   /// WiFi/display timer jitter never causes displayed voltage bounce.
+   /// Computes the interquartile trimmed mean of the rolling voltage RMS slices (dropping the
+   /// lowest 25% and highest 25% of slices) for outlier immunity with smooth 0.1V resolution.
    /// </summary>
-   /// <param name="dv">Latest voltage sample offset from nominal mid-rail in volts.</param>
+   /// <returns>Trimmed mean sensor voltage RMS in volts.</returns>
+   ///
+   float _computeTrimmedMeanVoltageRms() const
+   {
+      ASSERT(_voltTraceCount > 0);
+
+      std::array<float, VOLTAGE_TRACE_SLICES> sorted = {};
+      for (size_t i = 0; i < _voltTraceCount; i++)
+      {
+         sorted[i] = _voltTraceRms[i];
+      }
+      std::sort(sorted.begin(), sorted.begin() + _voltTraceCount);
+
+      size_t trim = _voltTraceCount / 4;
+      size_t startIdx = trim;
+      size_t endIdx = _voltTraceCount - trim;
+      float sumRms = 0.0f;
+      for (size_t i = startIdx; i < endIdx; i++)
+      {
+         sumRms += sorted[i];
+      }
+      return sumRms / (endIdx - startIdx);
+   }
+
+   ///
+   /// <summary>
+   /// Integrates every voltage sample using time-weighted trapezoidal integration across exact
+   /// 50,000 us (3.0000 cycles at 60 Hz) windows, rejects transient-corrupted slices using 60 Hz
+   /// residual and crest-factor gating, and computes a trimmed mean across the rolling buffer so
+   /// ZMPT101B spikes and timer jitter never inflate the reported AC line voltage.
+   /// </summary>
+   /// <param name="dv">Latest raw voltage sample offset from nominal mid-rail in volts.</param>
    /// <param name="dtMicros">Elapsed microseconds since the previous sample.</param>
    ///
    void _updateVoltageWindow(double dv, double dtMicros)
@@ -675,16 +802,31 @@ private:
       {
          _resetVoltageAccumulators();
          _voltPrevDV = dv;
+         _voltPrevCos = 1.0;
+         _voltPrevSin = 0.0;
+         _voltWinMinDV = dv;
+         _voltWinMaxDV = dv;
          _voltHasPrev = true;
          return;
       }
 
       if ((_voltWinElapsedMicros + dtMicros) < RMS_SLICE_SPAN_MICROS)
       {
+         double nextElapsed = _voltWinElapsedMicros + dtMicros;
+         double angle = TWO_PI_AC_HZ_PER_MICROS * nextElapsed;
+         double cos1 = std::cos(angle);
+         double sin1 = std::sin(angle);
+
          _voltWinSumDV += 0.5 * (_voltPrevDV + dv) * dtMicros;
          _voltWinSumDV2 += 0.5 * ((_voltPrevDV * _voltPrevDV) + (dv * dv)) * dtMicros;
-         _voltWinElapsedMicros += dtMicros;
+         _voltWinSumCos += 0.5 * ((_voltPrevDV * _voltPrevCos) + (dv * cos1)) * dtMicros;
+         _voltWinSumSin += 0.5 * ((_voltPrevDV * _voltPrevSin) + (dv * sin1)) * dtMicros;
+         _voltWinMinDV = std::min(_voltWinMinDV, dv);
+         _voltWinMaxDV = std::max(_voltWinMaxDV, dv);
+         _voltWinElapsedMicros = nextElapsed;
          _voltPrevDV = dv;
+         _voltPrevCos = cos1;
+         _voltPrevSin = sin1;
          return;
       }
 
@@ -693,6 +835,11 @@ private:
       double dvMid = _voltPrevDV + alpha * (dv - _voltPrevDV);
       _voltWinSumDV += 0.5 * (_voltPrevDV + dvMid) * dt1;
       _voltWinSumDV2 += 0.5 * ((_voltPrevDV * _voltPrevDV) + (dvMid * dvMid)) * dt1;
+      // At exact 50,000 us (3.0000 cycles at 60 Hz), cos = 1.0 and sin = 0.0.
+      _voltWinSumCos += 0.5 * ((_voltPrevDV * _voltPrevCos) + dvMid) * dt1;
+      _voltWinSumSin += 0.5 * (_voltPrevDV * _voltPrevSin) * dt1;
+      double sliceMinDV = std::min(_voltWinMinDV, dvMid);
+      double sliceMaxDV = std::max(_voltWinMaxDV, dvMid);
 
       double meanDV = _voltWinSumDV / RMS_SLICE_SPAN_MICROS;
       double varV = (_voltWinSumDV2 / RMS_SLICE_SPAN_MICROS) - (meanDV * meanDV);
@@ -700,43 +847,99 @@ private:
       {
          varV = 0.0;
       }
+      double rmsV = std::sqrt(varV);
+      double a60 = (2.0 / RMS_SLICE_SPAN_MICROS) * _voltWinSumCos;
+      double b60 = (2.0 / RMS_SLICE_SPAN_MICROS) * _voltWinSumSin;
+      double rms60Hz = std::sqrt(0.5 * ((a60 * a60) + (b60 * b60)));
+      double residualVar = varV - (rms60Hz * rms60Hz);
+      double residualRms = residualVar > 0.0 ? std::sqrt(residualVar) : 0.0;
+      double maxPeak = std::max(sliceMaxDV - meanDV, meanDV - sliceMinDV);
 
       double dt2 = dtMicros - dt1;
+      double angle2 = TWO_PI_AC_HZ_PER_MICROS * dt2;
+      double cos2 = std::cos(angle2);
+      double sin2 = std::sin(angle2);
       _voltWinSumDV = 0.5 * (dvMid + dv) * dt2;
       _voltWinSumDV2 = 0.5 * ((dvMid * dvMid) + (dv * dv)) * dt2;
+      _voltWinSumCos = 0.5 * (dvMid + (dv * cos2)) * dt2;
+      _voltWinSumSin = 0.5 * (dv * sin2) * dt2;
+      _voltWinMinDV = std::min(dvMid, dv);
+      _voltWinMaxDV = std::max(dvMid, dv);
       _voltWinElapsedMicros = dt2;
       _voltPrevDV = dv;
+      _voltPrevCos = cos2;
+      _voltPrevSin = sin2;
 
       float dcV = static_cast<float>(NOMINAL_MIDRAIL_V + meanDV);
-      float rmsV = static_cast<float>(std::sqrt(varV));
       bool validBias = (dcV >= MIN_VALID_VOLTAGE_BIAS_V) && (dcV <= MAX_VALID_VOLTAGE_BIAS_V);
-      bool connected = validBias && (rmsV >= MIN_VALID_VOLTAGE_RMS_V);
-
-      _voltageDcVolts = dcV;
-      if (!connected)
+      if (!validBias)
       {
+         _voltageDcVolts = dcV;
          _voltageConnected = false;
          _voltageRmsVolts = 0.0f;
          _voltTraceCount = 0;
          _voltTraceWriteIndex = 0;
+         _consecutiveGlitchSlices = 0;
+         _consecutiveLowRmsSlices = 0;
          _lineVoltageV = _nominalLineVoltageV;
          return;
       }
 
-      _voltTraceRms[_voltTraceWriteIndex] = rmsV;
+      if (rms60Hz < MIN_VALID_VOLTAGE_RMS_V)
+      {
+         _consecutiveLowRmsSlices++;
+         if (!_voltageConnected || _consecutiveLowRmsSlices >= DISCONNECT_LOW_RMS_SLICES)
+         {
+            _voltageDcVolts = dcV;
+            _voltageConnected = false;
+            _voltageRmsVolts = 0.0f;
+            _voltTraceCount = 0;
+            _voltTraceWriteIndex = 0;
+            _consecutiveGlitchSlices = 0;
+            _lineVoltageV = _nominalLineVoltageV;
+         }
+         return;
+      }
+
+      _consecutiveLowRmsSlices = 0;
+      bool isCleanSlice = (residualRms <= (rms60Hz * MAX_CLEAN_RESIDUAL_RATIO)) &&
+                          (maxPeak <= (rms60Hz * MAX_CLEAN_CREST_FACTOR));
+
+      float sliceRmsToPush = 0.0f;
+      if (isCleanSlice)
+      {
+         _voltageCleanSlices = _voltageCleanSlices + 1;
+         _consecutiveGlitchSlices = 0;
+         _voltageDcVolts = dcV;
+         sliceRmsToPush = static_cast<float>(rmsV);
+      }
+      else
+      {
+         _voltageGlitchSlices = _voltageGlitchSlices + 1;
+         if (_consecutiveGlitchSlices < 255)
+         {
+            _consecutiveGlitchSlices++;
+         }
+
+         // Hold the clean rolling average during sporadic glitches; fall back to the 60 Hz
+         // fundamental only at startup or if clean slices stop arriving for >2 seconds.
+         if (_voltTraceCount > 0 && _consecutiveGlitchSlices < MAX_CONSECUTIVE_GLITCH_SLICES)
+         {
+            return;
+         }
+
+         _voltageDcVolts = dcV;
+         sliceRmsToPush = static_cast<float>(rms60Hz);
+      }
+
+      _voltTraceRms[_voltTraceWriteIndex] = sliceRmsToPush;
       _voltTraceWriteIndex = (_voltTraceWriteIndex + 1) % VOLTAGE_TRACE_SLICES;
       if (_voltTraceCount < VOLTAGE_TRACE_SLICES)
       {
          _voltTraceCount++;
       }
 
-      float sumRms = 0.0f;
-      for (size_t i = 0; i < _voltTraceCount; i++)
-      {
-         sumRms += _voltTraceRms[i];
-      }
-
-      float avgRmsV = sumRms / _voltTraceCount;
+      float avgRmsV = _computeTrimmedMeanVoltageRms();
       _voltageRmsVolts = avgRmsV;
       _voltageConnected = true;
       _lineVoltageV = avgRmsV * _voltageScale;
@@ -906,6 +1109,22 @@ private:
       double dtMicros = _lastSampleMicros > 0 ? (nowMicros - _lastSampleMicros) : 0.0;
       _lastSampleMicros = nowMicros;
 
+      if (_waveCapturing)
+      {
+         size_t idx = _waveCount;
+         if (idx < VOLTAGE_WAVE_SAMPLES)
+         {
+            _waveVolts[idx] = vVolts;
+            _waveDtMicros[idx] = static_cast<uint16_t>(std::min(std::max(dtMicros, 0.0), 65535.0));
+            _waveCount = idx + 1;
+            if (_waveCount >= VOLTAGE_WAVE_SAMPLES)
+            {
+               _waveCapturing = false;
+               _waveReady = true;
+            }
+         }
+      }
+
       _sampleCounter++;
       uint32_t nowMs = millis();
       if ((nowMs - _lastRateMillis) >= 1000)
@@ -915,12 +1134,13 @@ private:
          _lastRateMillis = nowMs;
       }
 
-      double dv = vVolts - NOMINAL_MIDRAIL_V;
+      double dvRaw = vVolts - NOMINAL_MIDRAIL_V;
       double di = iVolts - NOMINAL_MIDRAIL_V;
-      _updateVoltageWindow(dv, dtMicros);
+      _updateVoltageWindow(dvRaw, dtMicros);
 
+      double dv = dvRaw;
       double dvQuarter = 0.0;
-      bool hasQuarterV = _recordAndInterpolateQuarterCycleVoltage(nowMicros, dv, &dvQuarter);
+      bool hasQuarterV = _despikeAndInterpolateVoltage(nowMicros, dvRaw, &dv, &dvQuarter);
 
       if (_settleSamplesRemaining > 0)
       {
@@ -1185,6 +1405,11 @@ public:
       _lastSampleMicros = 0;
       _resetChannelAccumulators();
       _resetVoltageAccumulators();
+      _consecutiveGlitchSlices = 0;
+      _consecutiveLowRmsSlices = 0;
+      _voltageCleanSlices = 0;
+      _voltageGlitchSlices = 0;
+      _voltageDespikedSamples = 0;
 
       adc_unit_t sigUnit = ADC_UNIT_1;
       adc_unit_t voltUnit = ADC_UNIT_1;
@@ -1752,5 +1977,120 @@ public:
       {
          _solarCal[i].savedPhaseRad = _solarCal[i].phaseRad;
       }
+   }
+
+   ///
+   /// <summary>
+   /// Captures 100 consecutive raw 1,000 Hz AC voltage samples (100 ms = 6 cycles at 60 Hz)
+   /// from the background sampler task and formats min/max/mean, wideband RMS vs. pure 60 Hz
+   /// fundamental RMS, non-60 Hz residual RMS, sample timing jitter, and raw millivolt samples.
+   /// </summary>
+   /// <param name="timeoutMs">Maximum milliseconds to wait for the capture to complete.</param>
+   /// <returns>Multi-line diagnostic report text.</returns>
+   ///
+   std::string captureVoltageWaveform(uint32_t timeoutMs = 500)
+   {
+      _waveReady = false;
+      _waveCount = 0;
+      _waveCapturing = true;
+
+      Timer timeout(timeoutMs);
+      while (!_waveReady && !timeout.ready())
+      {
+         delay(5);
+      }
+
+      if (!_waveReady)
+      {
+         _waveCapturing = false;
+         return "Error: voltage waveform capture timed out";
+      }
+
+      double sumV = 0.0;
+      float minV = _waveVolts[0];
+      float maxV = _waveVolts[0];
+      uint16_t minDt = 65535;
+      uint16_t maxDt = 0;
+
+      for (size_t i = 0; i < VOLTAGE_WAVE_SAMPLES; i++)
+      {
+         float v = _waveVolts[i];
+         sumV += v;
+         if (v < minV)
+         {
+            minV = v;
+         }
+         if (v > maxV)
+         {
+            maxV = v;
+         }
+         if (i > 0)
+         {
+            uint16_t dt = _waveDtMicros[i];
+            if (dt < minDt)
+            {
+               minDt = dt;
+            }
+            if (dt > maxDt)
+            {
+               maxDt = dt;
+            }
+         }
+      }
+
+      double meanV = sumV / VOLTAGE_WAVE_SAMPLES;
+      double sumSq = 0.0;
+      double sumCos = 0.0;
+      double sumSin = 0.0;
+      double tSec = 0.0;
+      constexpr double TWO_PI_60 = 2.0 * 3.14159265358979323846 * 60.0;
+
+      for (size_t i = 0; i < VOLTAGE_WAVE_SAMPLES; i++)
+      {
+         if (i > 0)
+         {
+            tSec += _waveDtMicros[i] * 1e-6;
+         }
+         double ac = _waveVolts[i] - meanV;
+         sumSq += ac * ac;
+         double angle = TWO_PI_60 * tSec;
+         sumCos += ac * std::cos(angle);
+         sumSin += ac * std::sin(angle);
+      }
+
+      double widebandRms = std::sqrt(sumSq / VOLTAGE_WAVE_SAMPLES);
+      double a60 = (2.0 / VOLTAGE_WAVE_SAMPLES) * sumCos;
+      double b60 = (2.0 / VOLTAGE_WAVE_SAMPLES) * sumSin;
+      double rms60Hz = std::sqrt(0.5 * ((a60 * a60) + (b60 * b60)));
+      double residualVar = (widebandRms * widebandRms) - (rms60Hz * rms60Hz);
+      double residualRms = residualVar > 0.0 ? std::sqrt(residualVar) : 0.0;
+
+      std::ostringstream out;
+      out << std::fixed;
+      out << "samples=" << VOLTAGE_WAVE_SAMPLES << " spanMs=" << std::setprecision(2) << (tSec * 1000.0)
+          << " dtMicros=[" << minDt << "," << maxDt << "]\n";
+      out << "mean=" << std::setprecision(4) << meanV << " V"
+          << " min=" << minV << " V"
+          << " max=" << maxV << " V"
+          << " peak+=" << (maxV - meanV) << " V"
+          << " peak-=" << (meanV - minV) << " V\n";
+      out << "widebandRms=" << widebandRms << " V (" << std::setprecision(1) << (widebandRms * _voltageScale) << " V)"
+          << " rms60Hz=" << std::setprecision(4) << rms60Hz << " V (" << std::setprecision(1) << (rms60Hz * _voltageScale) << " V)"
+          << " residualRms=" << std::setprecision(4) << residualRms << " V\n";
+      out << "vScale=" << std::setprecision(1) << _voltageScale
+          << " reportedLineV=" << _lineVoltageV << " V"
+          << " cleanSlices=" << _voltageCleanSlices
+          << " glitchSlices=" << _voltageGlitchSlices
+          << " despiked=" << _voltageDespikedSamples << "\n";
+      out << "samples_mV=";
+      for (size_t i = 0; i < VOLTAGE_WAVE_SAMPLES; i++)
+      {
+         if (i > 0)
+         {
+            out << ((i % 20 == 0) ? "\n" : ",");
+         }
+         out << static_cast<int>(std::lround(_waveVolts[i] * 1000.0f));
+      }
+      return out.str();
    }
 };
