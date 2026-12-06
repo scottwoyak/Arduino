@@ -29,8 +29,8 @@
 //   and installs it (showing progress on the display) before restarting.
 //
 // Failure handling:
-// - Sensor initialization falls back to the internal ESP32 CPU temperature sensor if no
-//   external sensor is detected.
+// - If no external sensor is detected, initialization fails by default. Pass true as the
+//   fourth TempMonitorSketch constructor argument to fall back to the ESP32 CPU sensor.
 // - If InfluxDB is unavailable at startup, sampling and display continue; uploads resume after a successful retry.
 // - Runtime InfluxDB post/flush failures are logged to Serial and retried the following cycle.
 //
@@ -220,9 +220,6 @@ void drawNormalReadout(float temp, float hum, int16_t headerHeight, int16_t foot
 
 void setup()
 {
-   // Fall back to the internal ESP32 CPU temperature sensor if no external sensor is
-   // found, so the device still reports a (less accurate) temperature reading instead
-   // of failing to start.
    sketch.begin();
 
    allValuesTable.addRow("Temp", tempFormat.formatString().c_str(), &allValuesTemp);

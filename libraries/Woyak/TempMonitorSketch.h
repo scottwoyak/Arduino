@@ -42,6 +42,7 @@ private:
    static constexpr uint16_t TELEMETRY_PUBLISH_RATE_PER_SEC = 1;
 
    TempSensor _sensor;
+   bool _allowEsp32Fallback = false;
    TimerSecs _uploadTimer{ INFLUX_INTERVAL_S };
    Timer _sensorTimer{ SENSOR_INTERVAL_MS };
    Timer _telemetryPublishTimer{ 1000 / TELEMETRY_PUBLISH_RATE_PER_SEC };
@@ -66,7 +67,7 @@ private:
    ///
    static bool _initSensor()
    {
-      return _tempInstance->_sensor.begin(false, true);
+      return _tempInstance->_sensor.begin(false, _tempInstance->_allowEsp32Fallback);
    }
 
    ///
@@ -174,8 +175,13 @@ private:
    /// <param name="sketchName">Sketch name, printed at boot and used as the OTA update identifier.</param>
    /// <param name="version">Sketch version string, printed at boot and used for OTA update checks.</param>
    /// <param name="preferencesNamespace">Preferences (NVS) namespace used to persist the prompted Influx site/location.</param>
+   /// <param name="allowEsp32Fallback">True to use the ESP32 CPU temperature sensor when no external sensor is detected; defaults to false.</param>
    ///
-   TempMonitorSketch(const char* sketchName, const char* version, const char* preferencesNamespace)
+   TempMonitorSketch(
+      const char* sketchName,
+      const char* version,
+      const char* preferencesNamespace,
+      bool allowEsp32Fallback = false)
       : MonitorSketch(
                     SketchConfig{ .sketchName = sketchName, .version = version, .preferencesNamespace = preferencesNamespace, .cpuFrequencyMhz = 80, .enableOTA = true },
                     InfluxConfig{ .promptForContext = true, .promptForBucket = true, .includeCpuTemp = true }),
@@ -187,6 +193,7 @@ private:
    {
       ASSERT(_tempInstance == nullptr);
 
+      _allowEsp32Fallback = allowEsp32Fallback;
       _tempInstance = this;
    }
 
@@ -199,11 +206,8 @@ private:
    ///
    void begin()
    {
-      // Fall back to the internal ESP32 CPU temperature sensor if no external sensor is
-      // found, so the device still reports a (less accurate) temperature reading instead
-      // of failing to start. Registered before MonitorSketch::begin() so the sensor is
-      // initialized before WiFi/Influx setup. Uses static bridge functions rather than
-      // capturing lambdas since addSensor() only accepts captureless function pointers.
+      // Register before MonitorSketch::begin() so the sensor initializes before WiFi/Influx.
+      // Static bridge functions are needed because addSensor() accepts function pointers.
       addSensor("Sensor", _initSensor, _sensorTypeLabel);
       onReadings([this]() { return _getReadings(); }, "Reports the latest temperature, humidity, dew point, and absolute humidity");
 

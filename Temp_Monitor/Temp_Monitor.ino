@@ -26,8 +26,8 @@
 //   and installs it before restarting.
 //
 // Failure handling:
-// - Sensor initialization falls back to the internal ESP32 CPU temperature sensor if no
-//   external sensor is detected.
+// - If no external sensor is detected, initialization fails by default. Pass true as the
+//   fourth TempMonitorSketch constructor argument to fall back to the ESP32 CPU sensor.
 // - If InfluxDB is unavailable at startup, sampling continues and uploads resume after a successful retry.
 // - Runtime InfluxDB post/flush failures are logged to Serial and retried the following cycle.
 //
