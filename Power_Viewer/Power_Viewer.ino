@@ -12,9 +12,10 @@
 // "Power" title (tapping the heading toggles between this dual-section view and a
 // full-screen "Details" expanded Today bar view showing Solar, Total, House + top 7
 // House circuits, Garage + top 3 Garage circuits, and Barn; a left arrow in the Details
-// heading indicates the way back, and both headers right-align today's net dollar value
-// alongside yesterday's net dollar value at the current time as "$today [$yesterday]",
-// each colored green for net production or orange for net usage; the upper-right Settings gear
+// heading indicates the way back, and both headers right-align today's net value
+// (colored green for net production or orange for net usage) alongside yesterday's
+// net value at the current time in gray ("today kWh [yesterday]" or
+// "$today [$yesterday]"); the upper-right Settings gear
 // icon on touch displays configures the $/kWh electricity rate; tapping the values column
 // of any bar chart switches units, cycling kWh -> $ -> % of Total in the Details view),
 // with the selected mode, units, and rate persisted in Preferences:
@@ -76,7 +77,7 @@
 #include "WiFiSettings.h"
 #include "ViewerSketch.h"
 
-const auto VERSION = MakeVersion("1.08");
+const auto VERSION = MakeVersion("1.09");
 constexpr auto SKETCH_NAME = "Power_Viewer";
 constexpr auto PREFERENCES_NAMESPACE = SKETCH_NAME;
 
@@ -199,6 +200,7 @@ constexpr Color GARAGE_COLOR = Color::DEEPSKYBLUE;
 constexpr Color BARN_COLOR = Color::LIGHTSKYBLUE;
 constexpr Color EXPANDED_BUILDING_COLOR = Color::ROYALBLUE;
 constexpr Color EXPANDED_SUB_COLOR = Color::LIGHTSKYBLUE;
+constexpr Color YESTERDAY_COLOR = Color::GRAY;
 
 // ----------- Sketch & State
 SketchConfig SKETCH_CONFIG = {
@@ -443,9 +445,9 @@ SolarTelemetryHandler telemetryHandler(sketch.getStatus());
 
 ///
 /// <summary>
-/// Off-screen sprite and draw-cache state for the top heading's right-aligned net dollar
-/// comparison ("$today [$yesterday]"), allowing independent net-sign colors for today and
-/// yesterday without flicker or stale overhang pixels.
+/// Off-screen sprite and draw-cache state for the top heading's right-aligned net
+/// comparison ("today kWh [yesterday]" or "$today [$yesterday]"), drawing today's net in
+/// its net-sign color and yesterday's value in gray without flicker or stale overhang.
 /// </summary>
 ///
 struct TitleNetState
@@ -463,7 +465,6 @@ struct TitleNetState
    std::string lastTodayText;
    std::string lastYesterdayText;
    Color lastTodayColor = Color::GRAY;
-   Color lastYesterdayColor = Color::GRAY;
 
    explicit TitleNetState(LGFX* display) : sprite(display) {}
 };
@@ -717,37 +718,59 @@ float computeDisplayNet(float prodRaw, float consRaw, float fallbackNetRaw)
 
 ///
 /// <summary>
-/// Computes today's signed net cost in dollars (positive when solar production exceeds
-/// total consumption), matching the Today ($) net display without rounding drift.
+/// Computes today's signed net energy or cost (positive when solar production exceeds
+/// total consumption) in the requested unit without rounding drift relative to displayed
+/// Solar and Total values.
 /// </summary>
-/// <returns>Today's signed net value in dollars, or NAN if unavailable.</returns>
+/// <param name="useCost">True for dollars ($), false for energy (kWh).</param>
+/// <returns>Today's signed net value in the requested unit, or NAN if unavailable.</returns>
 ///
-float computeTodayNetDollars()
+float computeTodayNet(bool useCost)
 {
    if (!std::isnan(latestReadings.productionTodayKwh) && !std::isnan(latestReadings.consumptionTodayKwh))
    {
-      float roundedProd = std::round(latestReadings.productionTodayKwh * ratePerKwh * 100.0f) / 100.0f;
-      float roundedCons = std::round(latestReadings.consumptionTodayKwh * ratePerKwh * 100.0f) / 100.0f;
+      if (useCost)
+      {
+         float roundedProd = std::round(latestReadings.productionTodayKwh * ratePerKwh * 100.0f) / 100.0f;
+         float roundedCons = std::round(latestReadings.consumptionTodayKwh * ratePerKwh * 100.0f) / 100.0f;
+         return roundedProd - roundedCons;
+      }
+
+      float roundedProd = std::round(latestReadings.productionTodayKwh * 10.0f) / 10.0f;
+      float roundedCons = std::round(latestReadings.consumptionTodayKwh * 10.0f) / 10.0f;
       return roundedProd - roundedCons;
    }
 
-   return std::isnan(netEnergyKwh) ? NAN : (netEnergyKwh * ratePerKwh);
+   if (std::isnan(netEnergyKwh))
+   {
+      return NAN;
+   }
+
+   return useCost ? (netEnergyKwh * ratePerKwh) : netEnergyKwh;
 }
 
 ///
 /// <summary>
-/// Computes yesterday's signed net cost in dollars at the current time of day (positive
-/// when solar production exceeded total consumption), matching computeTodayNetDollars()
-/// rounding discipline.
+/// Computes yesterday's signed net energy or cost at the current time of day (positive
+/// when solar production exceeded total consumption), matching computeTodayNet() rounding
+/// discipline.
 /// </summary>
-/// <returns>Yesterday's signed net value in dollars, or NAN if unavailable.</returns>
+/// <param name="useCost">True for dollars ($), false for energy (kWh).</param>
+/// <returns>Yesterday's signed net value in the requested unit, or NAN if unavailable.</returns>
 ///
-float computeYesterdayNetDollars()
+float computeYesterdayNet(bool useCost)
 {
    if (!std::isnan(latestReadings.productionYesterdayKwh) && !std::isnan(latestReadings.consumptionYesterdayKwh))
    {
-      float roundedProd = std::round(latestReadings.productionYesterdayKwh * ratePerKwh * 100.0f) / 100.0f;
-      float roundedCons = std::round(latestReadings.consumptionYesterdayKwh * ratePerKwh * 100.0f) / 100.0f;
+      if (useCost)
+      {
+         float roundedProd = std::round(latestReadings.productionYesterdayKwh * ratePerKwh * 100.0f) / 100.0f;
+         float roundedCons = std::round(latestReadings.consumptionYesterdayKwh * ratePerKwh * 100.0f) / 100.0f;
+         return roundedProd - roundedCons;
+      }
+
+      float roundedProd = std::round(latestReadings.productionYesterdayKwh * 10.0f) / 10.0f;
+      float roundedCons = std::round(latestReadings.consumptionYesterdayKwh * 10.0f) / 10.0f;
       return roundedProd - roundedCons;
    }
 
@@ -756,20 +779,22 @@ float computeYesterdayNetDollars()
 
 ///
 /// <summary>
-/// Formats a non-negative dollar magnitude with two decimals and no leading padding
-/// (e.g. "$12.34"), or returns "---" when the value is NAN.
+/// Formats a non-negative net magnitude for the top heading with no leading padding
+/// (e.g. "$12.34" when useCost is true, or "42.5" when false), or returns "---" when NAN.
 /// </summary>
-/// <param name="value">Dollar magnitude, or NAN.</param>
-/// <returns>Trimmed formatted currency string.</returns>
+/// <param name="value">Magnitude in the active unit, or NAN.</param>
+/// <param name="useCost">True to format as currency ("$###.##"), false as energy ("###.#").</param>
+/// <returns>Trimmed formatted value string without trailing unit suffix.</returns>
 ///
-std::string formatTitleDollars(float value)
+std::string formatTitleValue(float value, bool useCost)
 {
    if (std::isnan(value))
    {
       return "---";
    }
 
-   std::string formatted = Format("$###.##").toString(std::fabs(value));
+   const Format fmt = useCost ? Format("$###.##") : Format("###.#");
+   std::string formatted = fmt.toString(std::fabs(value));
    size_t start = formatted.find_first_not_of(' ');
    if (start == std::string::npos)
    {
@@ -837,9 +862,10 @@ Color getNetValueColor(float netValue, bool useCostPrecision)
 
 ///
 /// <summary>
-/// Updates and renders today's net dollar value alongside yesterday's net dollar value at
-/// the current time ("$today [$yesterday]") in the top heading bar without signs, coloring
-/// each value green for net production or orange for net usage.
+/// Updates and renders today's net value alongside yesterday's net value at the current
+/// time in the top heading bar using the active table units ("today kWh [yesterday]" or
+/// "$today [$yesterday]") without signs, coloring today's value green for net production
+/// or orange for net usage and yesterday's bracketed value in gray.
 /// </summary>
 ///
 void drawTitleNet()
@@ -852,23 +878,29 @@ void drawTitleNet()
       return;
    }
 
-   float todayNetDollars = computeTodayNetDollars();
-   float yesterdayNetDollars = computeYesterdayNetDollars();
+   const bool useCost = showingExpandedToday
+      ? (expandedUnit != ExpandedUnit::KWH)
+      : (displayUnit == DisplayUnit::COST);
 
-   std::string todayText = formatTitleDollars(todayNetDollars);
-   Color todayColor = std::isnan(todayNetDollars)
+   float todayNet = computeTodayNet(useCost);
+   float yesterdayNet = computeYesterdayNet(useCost);
+
+   std::string todayText = formatTitleValue(todayNet, useCost);
+   if (!useCost)
+   {
+      todayText += " kWh";
+   }
+   Color todayColor = std::isnan(todayNet)
       ? Color::GRAY
-      : getNetValueColor(todayNetDollars, true);
+      : getNetValueColor(todayNet, useCost);
 
    std::string yesterdayText;
-   Color yesterdayColor = Color::GRAY;
-   if (!std::isnan(yesterdayNetDollars))
+   if (!std::isnan(yesterdayNet))
    {
-      yesterdayText = "[" + formatTitleDollars(yesterdayNetDollars) + "]";
-      yesterdayColor = getNetValueColor(yesterdayNetDollars, true);
+      yesterdayText = "[" + formatTitleValue(yesterdayNet, useCost) + "]";
    }
 
-   // Reference width for "$99.99 [$99.99]" (15 chars) keeps font size steady across $0..$99.99.
+   // Reference width for "$99.99 [$99.99]" / "99.9 kWh [99.9]" (15 chars) keeps font size steady.
    constexpr size_t REF_COMBINED_CHARS = 15;
    uint8_t chosenSize = TABLE_TEXT_SIZE;
    bool includeYesterday = !yesterdayText.empty();
@@ -900,7 +932,6 @@ void drawTitleNet()
          {
             includeYesterday = false;
             yesterdayText.clear();
-            yesterdayColor = Color::GRAY;
          }
       }
    }
@@ -929,8 +960,7 @@ void drawTitleNet()
       availWidth == titleNet.spriteWidth &&
       todayText == titleNet.lastTodayText &&
       yesterdayText == titleNet.lastYesterdayText &&
-      todayColor == titleNet.lastTodayColor &&
-      yesterdayColor == titleNet.lastYesterdayColor)
+      todayColor == titleNet.lastTodayColor)
    {
       return;
    }
@@ -963,7 +993,7 @@ void drawTitleNet()
 
    if (includeYesterday)
    {
-      titleNet.sprite.setTextColor(static_cast<uint16_t>(yesterdayColor), static_cast<uint16_t>(Color::BLACK));
+      titleNet.sprite.setTextColor(static_cast<uint16_t>(YESTERDAY_COLOR), static_cast<uint16_t>(Color::BLACK));
       titleNet.sprite.setCursor(textX + todayW + spaceW, textY);
       titleNet.sprite.print(yesterdayText.c_str());
    }
@@ -976,7 +1006,6 @@ void drawTitleNet()
    titleNet.lastTodayText = todayText;
    titleNet.lastYesterdayText = yesterdayText;
    titleNet.lastTodayColor = todayColor;
-   titleNet.lastYesterdayColor = yesterdayColor;
 }
 
 ///
@@ -1108,7 +1137,7 @@ void drawBreakdownDynamic(
       for (uint8_t i = 0; i < BREAKDOWN_NET_COL; i++)
       {
          std::string text = formatBracketedYesterday(yestComponentValues[i], false);
-         (*yesterdayValues)[i].draw(text, BREAKDOWN_COMPONENT_COLORS[i]);
+         (*yesterdayValues)[i].draw(text, YESTERDAY_COLOR);
       }
 
       float breakdownYestNet = (!std::isnan(solarYesterdayValue) &&
@@ -1119,10 +1148,7 @@ void drawBreakdownDynamic(
          : netYesterdayValue;
       float displayYestNet = toDisplayValue(breakdownYestNet);
       std::string yestNetText = formatBracketedYesterday(displayYestNet, true);
-      Color yestNetColor = std::isnan(displayYestNet)
-         ? Color::GRAY
-         : getNetValueColor(displayYestNet, displayUnit == DisplayUnit::COST);
-      (*yesterdayValues)[BREAKDOWN_NET_COL].draw(yestNetText, yestNetColor);
+      (*yesterdayValues)[BREAKDOWN_NET_COL].draw(yestNetText, YESTERDAY_COLOR);
    }
 }
 
@@ -1192,7 +1218,7 @@ void drawMultiBarDynamic(
       if (drawYesterday)
       {
          std::string yestText = formatBracketedYesterday(toDisplayValue(yestBarValues[i]), false);
-         (*yesterdayValues)[i].draw(yestText, MULTI_BAR_COLORS[i]);
+         (*yesterdayValues)[i].draw(yestText, YESTERDAY_COLOR);
       }
    }
 
@@ -1204,10 +1230,7 @@ void drawMultiBarDynamic(
    {
       float displayYestNet = computeDisplayNet(solarYesterdayValue, totalYesterdayValue, netYesterdayValue);
       std::string yestNetText = formatBracketedYesterday(displayYestNet, true);
-      Color yestNetColor = std::isnan(displayYestNet)
-         ? Color::GRAY
-         : getNetValueColor(displayYestNet, displayUnit == DisplayUnit::COST);
-      netYesterdayWidget->draw(yestNetText, yestNetColor);
+      netYesterdayWidget->draw(yestNetText, YESTERDAY_COLOR);
    }
 }
 
@@ -3186,6 +3209,7 @@ void toggleDisplayUnit()
       saveViewPreferences();
       applyExpandedUnitFormats();
       clearExpandedBarValueOverhang(displayWidth, rowHeight);
+      drawTitleNet();
       drawExpandedTodayDynamic();
       return;
    }
@@ -3272,15 +3296,16 @@ void toggleDisplayUnit()
       refreshBreakdownText(todayBreakdown, todaySectionRect, maxLabel.c_str(), rowHeight);
    }
 
+   drawTitleNet();
    drawTodayDynamic();
 }
 
 ///
 /// <summary>
 /// Draws the top-left screen heading ("Power" for the dual-section view, or a back arrow
-/// and "Details" for the expanded Today bar view) and today's right-aligned net dollar
-/// value, optionally clearing the title area first so the heading can switch without
-/// flickering the settings gear icon.
+/// and "Details" for the expanded Today bar view) and today's right-aligned net value in
+/// the active table units, optionally clearing the title area first so the heading can
+/// switch without flickering the settings gear icon.
 /// </summary>
 /// <param name="clearArea">True to clear titleTouchRect before printing the heading.</param>
 ///
