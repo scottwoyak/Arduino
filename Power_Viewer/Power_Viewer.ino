@@ -2,16 +2,19 @@
 // Power Viewer
 //
 // Subscribes to live solar production and home power consumption telemetry published by
-// the Power Hub (Power/Total, Power/TotalDaily, Power/Solar, Power/SolarDaily, and the
-// per-building Power/House/*, Power/Garage/*, and Power/Barn/* topics) over a WebSocket
-// connection and renders a dual-section live and daily view.
+// the Power Hub (Power/Total, Power/TotalDaily, Power/TotalYesterday, Power/Solar,
+// Power/SolarDaily, Power/SolarYesterday, Power/House/TotalYesterday,
+// Power/Garage/TotalYesterday, Power/Barn/TotalYesterday, and the per-building
+// Power/House/*, Power/Garage/*, and Power/Barn/* topics) over a WebSocket connection
+// and renders a dual-section live and daily view.
 //
 // The screen is divided vertically into two independently tappable sections under the
 // "Power" title (tapping the heading toggles between this dual-section view and a
 // full-screen "Details" expanded Today bar view showing Solar, Total, House + top 7
 // House circuits, Garage + top 3 Garage circuits, and Barn; a left arrow in the Details
 // heading indicates the way back, and both headers right-align today's net dollar value
-// colored green for net production or orange for net usage; the upper-right Settings gear
+// alongside yesterday's net dollar value at the current time as "$today [$yesterday]",
+// each colored green for net production or orange for net usage; the upper-right Settings gear
 // icon on touch displays configures the $/kWh electricity rate; tapping the values column
 // of any bar chart switches units, cycling kWh -> $ -> % of Total in the Details view),
 // with the selected mode, units, and rate persisted in Preferences:
@@ -29,10 +32,11 @@
 //   1. Today Bars: Five 0-200 kWh horizontal bars showing daily energy for Solar,
 //      Total, House, Garage, and Barn, followed by a center-zero (-200 to +200 kWh)
 //      horizontal Net bar (orange left, green right, white zero line) with right-aligned
-//      readouts.
+//      today and bracketed yesterday-at-current-time readouts.
 //   2. Today Breakdown: A single center-zero (-200 to +200 kWh) horizontal stacked bar
 //      with stacked House/Garage/Barn extending left, Solar extending right, and a vertical
-//      white Net marker line, followed by a Barn, Garage, House, Solar, and Net table.
+//      white Net marker line, followed by a Barn, Garage, House, Solar, and Net table
+//      with yesterday-at-current-time values underneath on large displays.
 //
 // The layout adapts at runtime to the display's dimensions, supporting both large
 // displays (e.g. the 480x320 Hosyond ESP32-S3 Viewer board) and compact displays
@@ -79,14 +83,19 @@ constexpr auto PREFERENCES_NAMESPACE = SKETCH_NAME;
 // ----------- Telemetry Configuration
 constexpr auto POWER_TOTAL_TOPIC = "Power/Total";
 constexpr auto POWER_DAILY_TOPIC = "Power/TotalDaily";
+constexpr auto POWER_TOTAL_YESTERDAY_TOPIC = "Power/TotalYesterday";
 constexpr auto POWER_SOLAR_TOPIC = "Power/Solar";
 constexpr auto POWER_SOLAR_DAILY_TOPIC = "Power/SolarDaily";
+constexpr auto POWER_SOLAR_YESTERDAY_TOPIC = "Power/SolarYesterday";
 constexpr auto POWER_HOUSE_TOPIC = "Power/House/Total";
 constexpr auto POWER_HOUSE_DAILY_TOPIC = "Power/House/TotalDaily";
+constexpr auto POWER_HOUSE_YESTERDAY_TOPIC = "Power/House/TotalYesterday";
 constexpr auto POWER_GARAGE_TOPIC = "Power/Garage/Total";
 constexpr auto POWER_GARAGE_DAILY_TOPIC = "Power/Garage/TotalDaily";
+constexpr auto POWER_GARAGE_YESTERDAY_TOPIC = "Power/Garage/TotalYesterday";
 constexpr auto POWER_BARN_TOPIC = "Power/Barn/Total";
 constexpr auto POWER_BARN_DAILY_TOPIC = "Power/Barn/TotalDaily";
+constexpr auto POWER_BARN_YESTERDAY_TOPIC = "Power/Barn/TotalYesterday";
 constexpr auto POWER_HOUSE_SUB_TOPIC_PATTERN = "Power/House/*";
 constexpr auto POWER_GARAGE_SUB_TOPIC_PATTERN = "Power/Garage/*";
 constexpr auto POWER_HOUSE_PREFIX = "Power/House/";
@@ -151,6 +160,12 @@ constexpr int16_t BREAKDOWN_BAR_MAX_HEIGHT_PX = 60;
 constexpr int16_t BREAKDOWN_TABLE_GAP_LARGE_PX = 10;
 constexpr int16_t BREAKDOWN_TABLE_GAP_SMALL_PX = 2;
 constexpr int16_t BREAKDOWN_HEADER_GAP_PX = 2;
+constexpr size_t YESTERDAY_KWH_CHARS = 7;          // "[###.#]"
+constexpr size_t YESTERDAY_NET_KWH_CHARS = 8;      // "[+###.#]"
+constexpr size_t YESTERDAY_COST_CHARS = 9;         // "[$###.##]"
+constexpr size_t YESTERDAY_NET_COST_CHARS = 10;    // "[+$###.##]"
+constexpr size_t TODAY_YESTERDAY_GAP_CHARS = 1;
+constexpr int16_t MULTI_BAR_MIN_YESTERDAY_BAR_WIDTH_PX = 40;
 constexpr uint8_t MULTI_BAR_LABEL_CHARS = 6;
 constexpr uint8_t EXPANDED_LABEL_CHARS_LARGE = 16;
 constexpr uint8_t EXPANDED_LABEL_CHARS_SMALL = 8;
@@ -258,14 +273,19 @@ struct SolarReadings
 {
    float productionKw = NAN;
    float productionTodayKwh = NAN;
+   float productionYesterdayKwh = NAN;
    float consumptionKw = NAN;
    float consumptionTodayKwh = NAN;
+   float consumptionYesterdayKwh = NAN;
    float houseKw = NAN;
    float houseTodayKwh = NAN;
+   float houseYesterdayKwh = NAN;
    float garageKw = NAN;
    float garageTodayKwh = NAN;
+   float garageYesterdayKwh = NAN;
    float barnKw = NAN;
    float barnTodayKwh = NAN;
+   float barnYesterdayKwh = NAN;
 
    ///
    /// <summary>
@@ -277,14 +297,19 @@ struct SolarReadings
    {
       return !std::isnan(productionKw) ||
          !std::isnan(productionTodayKwh) ||
+         !std::isnan(productionYesterdayKwh) ||
          !std::isnan(consumptionKw) ||
          !std::isnan(consumptionTodayKwh) ||
+         !std::isnan(consumptionYesterdayKwh) ||
          !std::isnan(houseKw) ||
          !std::isnan(houseTodayKwh) ||
+         !std::isnan(houseYesterdayKwh) ||
          !std::isnan(garageKw) ||
          !std::isnan(garageTodayKwh) ||
+         !std::isnan(garageYesterdayKwh) ||
          !std::isnan(barnKw) ||
-         !std::isnan(barnTodayKwh);
+         !std::isnan(barnTodayKwh) ||
+         !std::isnan(barnYesterdayKwh);
    }
 };
 
@@ -302,6 +327,7 @@ struct CircuitDailyEntry
 SolarReadings latestReadings;
 float netPowerKw = NAN;
 float netEnergyKwh = NAN;
+float netYesterdayEnergyKwh = NAN;
 std::map<std::string, float> houseDailyCircuits;
 std::map<std::string, float> garageDailyCircuits;
 bool readingsDirty = false;
@@ -356,14 +382,19 @@ public:
       std::vector<std::string> topics = {
          POWER_SOLAR_TOPIC,
          POWER_SOLAR_DAILY_TOPIC,
+         POWER_SOLAR_YESTERDAY_TOPIC,
          POWER_TOTAL_TOPIC,
          POWER_DAILY_TOPIC,
+         POWER_TOTAL_YESTERDAY_TOPIC,
          POWER_HOUSE_TOPIC,
          POWER_HOUSE_DAILY_TOPIC,
+         POWER_HOUSE_YESTERDAY_TOPIC,
          POWER_GARAGE_TOPIC,
          POWER_GARAGE_DAILY_TOPIC,
+         POWER_GARAGE_YESTERDAY_TOPIC,
          POWER_BARN_TOPIC,
          POWER_BARN_DAILY_TOPIC,
+         POWER_BARN_YESTERDAY_TOPIC,
       };
       if (showingExpandedToday)
       {
@@ -410,7 +441,34 @@ public:
 
 SolarTelemetryHandler telemetryHandler(sketch.getStatus());
 
-DisplayValue titleNetValue(&sketch.arduino, Format("$###.##"), HEADING_TEXT_SIZE, DisplayValue::Alignment::RIGHT);
+///
+/// <summary>
+/// Off-screen sprite and draw-cache state for the top heading's right-aligned net dollar
+/// comparison ("$today [$yesterday]"), allowing independent net-sign colors for today and
+/// yesterday without flicker or stale overhang pixels.
+/// </summary>
+///
+struct TitleNetState
+{
+   LGFX_Sprite sprite;
+   bool spriteCreated = false;
+   int16_t spriteWidth = 0;
+   uint8_t spriteTextSize = 0;
+   int16_t mainLeftX = 0;
+   int16_t detailsLeftX = 0;
+   int16_t rightX = 0;
+   bool hasDrawn = false;
+   uint32_t lastClearCount = 0;
+   int16_t lastLeftX = INT16_MIN;
+   std::string lastTodayText;
+   std::string lastYesterdayText;
+   Color lastTodayColor = Color::GRAY;
+   Color lastYesterdayColor = Color::GRAY;
+
+   explicit TitleNetState(LGFX* display) : sprite(display) {}
+};
+
+TitleNetState titleNet(&sketch.arduino.display);
 
 std::array<DisplayValue, NUM_MULTI_BARS> nowBarValues = {
    DisplayValue(&sketch.arduino, Format("##.# kW"), TABLE_TEXT_SIZE, DisplayValue::Alignment::RIGHT),
@@ -429,6 +487,15 @@ std::array<DisplayValue, NUM_MULTI_BARS> todayBarValues = {
    DisplayValue(&sketch.arduino, Format("###.# kWh"), TABLE_TEXT_SIZE, DisplayValue::Alignment::RIGHT),
 };
 DisplayValue todayNetBarValue(&sketch.arduino, Format("+###.# kWh"), TABLE_TEXT_SIZE, DisplayValue::Alignment::RIGHT);
+
+std::array<DisplayValue, NUM_MULTI_BARS> todayBarYesterdayValues = {
+   DisplayValue(&sketch.arduino, Format(YESTERDAY_NET_KWH_CHARS), TABLE_TEXT_SIZE, DisplayValue::Alignment::RIGHT),
+   DisplayValue(&sketch.arduino, Format(YESTERDAY_NET_KWH_CHARS), TABLE_TEXT_SIZE, DisplayValue::Alignment::RIGHT),
+   DisplayValue(&sketch.arduino, Format(YESTERDAY_NET_KWH_CHARS), TABLE_TEXT_SIZE, DisplayValue::Alignment::RIGHT),
+   DisplayValue(&sketch.arduino, Format(YESTERDAY_NET_KWH_CHARS), TABLE_TEXT_SIZE, DisplayValue::Alignment::RIGHT),
+   DisplayValue(&sketch.arduino, Format(YESTERDAY_NET_KWH_CHARS), TABLE_TEXT_SIZE, DisplayValue::Alignment::RIGHT),
+};
+DisplayValue todayNetBarYesterdayValue(&sketch.arduino, Format(YESTERDAY_NET_KWH_CHARS), TABLE_TEXT_SIZE, DisplayValue::Alignment::RIGHT);
 
 constexpr std::array<const char*, NUM_MULTI_BARS> MULTI_BAR_LABELS = { "Solar", "Total", "House", "Garage", "Barn" };
 constexpr std::array<Color, NUM_MULTI_BARS> MULTI_BAR_COLORS = { SOLAR_COLOR, TOTAL_COLOR, HOUSE_COLOR, GARAGE_COLOR, BARN_COLOR };
@@ -490,6 +557,14 @@ std::array<DisplayValue, NUM_BREAKDOWN_COLS> todayBreakdownValues = {
    DisplayValue(&sketch.arduino, Format("+###.# kWh"), TABLE_TEXT_SIZE, DisplayValue::Alignment::CENTER),
 };
 
+std::array<DisplayValue, NUM_BREAKDOWN_COLS> todayBreakdownYesterdayValues = {
+   DisplayValue(&sketch.arduino, Format(YESTERDAY_KWH_CHARS), TABLE_TEXT_SIZE, DisplayValue::Alignment::CENTER),
+   DisplayValue(&sketch.arduino, Format(YESTERDAY_KWH_CHARS), TABLE_TEXT_SIZE, DisplayValue::Alignment::CENTER),
+   DisplayValue(&sketch.arduino, Format(YESTERDAY_KWH_CHARS), TABLE_TEXT_SIZE, DisplayValue::Alignment::CENTER),
+   DisplayValue(&sketch.arduino, Format(YESTERDAY_KWH_CHARS), TABLE_TEXT_SIZE, DisplayValue::Alignment::CENTER),
+   DisplayValue(&sketch.arduino, Format(YESTERDAY_NET_KWH_CHARS), TABLE_TEXT_SIZE, DisplayValue::Alignment::CENTER),
+};
+
 constexpr uint8_t BREAKDOWN_NET_COL = NUM_BREAKDOWN_COLS - 1;
 constexpr std::array<const char*, NUM_BREAKDOWN_COLS> BREAKDOWN_COL_LABELS = { "Barn", "Garage", "House", "Solar", "Net" };
 constexpr std::array<Color, BREAKDOWN_NET_COL> BREAKDOWN_COMPONENT_COLORS = { BARN_COLOR, GARAGE_COLOR, HOUSE_COLOR, SOLAR_COLOR };
@@ -507,6 +582,7 @@ struct MultiBarLayout
    std::array<int16_t, NUM_MULTI_BARS> barTextY = {};
    CenterZeroHorizontalBar* netBar = nullptr;
    int16_t netBarTextY = 0;
+   bool showYesterday = false;
 };
 
 ///
@@ -539,7 +615,9 @@ struct BreakdownLayout
    int16_t axisLabelY = 0;
    int16_t tableHeaderY = 0;
    int16_t tableValueY = 0;
+   int16_t tableYesterdayY = 0;
    bool showTableHeaders = false;
+   bool showTableYesterday = false;
    std::array<int16_t, NUM_BREAKDOWN_COLS> colCenterX = {};
 };
 
@@ -571,6 +649,7 @@ Rect16 titleTouchRect;
 Rect16 nowTouchRect;
 Rect16 todayTouchRect;
 int16_t multiBarValuesLeftX = 0;
+int16_t todayMultiBarValuesLeftX = 0;
 int16_t nowSummaryRowY = 0;
 int16_t headingColWidth = 0;
 int16_t contentLeftX = 0;
@@ -657,6 +736,92 @@ float computeTodayNetDollars()
 
 ///
 /// <summary>
+/// Computes yesterday's signed net cost in dollars at the current time of day (positive
+/// when solar production exceeded total consumption), matching computeTodayNetDollars()
+/// rounding discipline.
+/// </summary>
+/// <returns>Yesterday's signed net value in dollars, or NAN if unavailable.</returns>
+///
+float computeYesterdayNetDollars()
+{
+   if (!std::isnan(latestReadings.productionYesterdayKwh) && !std::isnan(latestReadings.consumptionYesterdayKwh))
+   {
+      float roundedProd = std::round(latestReadings.productionYesterdayKwh * ratePerKwh * 100.0f) / 100.0f;
+      float roundedCons = std::round(latestReadings.consumptionYesterdayKwh * ratePerKwh * 100.0f) / 100.0f;
+      return roundedProd - roundedCons;
+   }
+
+   return NAN;
+}
+
+///
+/// <summary>
+/// Formats a non-negative dollar magnitude with two decimals and no leading padding
+/// (e.g. "$12.34"), or returns "---" when the value is NAN.
+/// </summary>
+/// <param name="value">Dollar magnitude, or NAN.</param>
+/// <returns>Trimmed formatted currency string.</returns>
+///
+std::string formatTitleDollars(float value)
+{
+   if (std::isnan(value))
+   {
+      return "---";
+   }
+
+   std::string formatted = Format("$###.##").toString(std::fabs(value));
+   size_t start = formatted.find_first_not_of(' ');
+   if (start == std::string::npos)
+   {
+      return "---";
+   }
+   size_t end = formatted.find_last_not_of(' ');
+   return formatted.substr(start, end - start + 1);
+}
+
+///
+/// <summary>
+/// Formats a yesterday comparison value in brackets for the active display unit (e.g.
+/// "[14.2]", "[-45.3]", "[$3.41]", "[-$10.87]"), returning an empty string when the value
+/// is NAN so unavailable readings stay blank.
+/// </summary>
+/// <param name="displayValue">Yesterday value already converted to the active display unit (kWh or $).</param>
+/// <param name="isNet">True to include an explicit leading '+'/'-' sign for signed Net values.</param>
+/// <returns>Trimmed bracketed string, or empty string if displayValue is NAN.</returns>
+///
+std::string formatBracketedYesterday(float displayValue, bool isNet)
+{
+   if (std::isnan(displayValue))
+   {
+      return "";
+   }
+
+   const bool useCost = (displayUnit == DisplayUnit::COST);
+   const Format fmt = useCost
+      ? (isNet ? Format("+$###.##") : Format("$###.##"))
+      : (isNet ? Format("+###.#") : Format("###.#"));
+   std::string formatted = fmt.toString(displayValue);
+   size_t start = formatted.find_first_not_of(' ');
+   if (start == std::string::npos)
+   {
+      return "";
+   }
+   size_t end = formatted.find_last_not_of(' ');
+   return "[" + formatted.substr(start, end - start + 1) + "]";
+}
+
+///
+/// <summary>
+/// Invalidates the cached top-heading net dollar sprite so the next drawTitleNet() repaints.
+/// </summary>
+///
+void invalidateTitleNet()
+{
+   titleNet.hasDrawn = false;
+}
+
+///
+/// <summary>
 /// Selects the display color for a signed net value: green when solar production exceeds
 /// usage (at or above the displayed rounding threshold), and orange otherwise.
 /// </summary>
@@ -672,14 +837,146 @@ Color getNetValueColor(float netValue, bool useCostPrecision)
 
 ///
 /// <summary>
-/// Updates and renders today's net dollar value in the top heading bar without a sign,
-/// colored green when solar production exceeds usage and orange otherwise.
+/// Updates and renders today's net dollar value alongside yesterday's net dollar value at
+/// the current time ("$today [$yesterday]") in the top heading bar without signs, coloring
+/// each value green for net production or orange for net usage.
 /// </summary>
 ///
 void drawTitleNet()
 {
-   float netDollars = computeTodayNetDollars();
-   titleNetValue.draw(std::fabs(netDollars), getNetValueColor(netDollars, true));
+   int16_t areaLeftX = showingExpandedToday ? titleNet.detailsLeftX : titleNet.mainLeftX;
+   int16_t availWidth = max<int16_t>(0, static_cast<int16_t>(titleNet.rightX - areaLeftX));
+   int16_t titleHeight = sketch.arduino.charH(HEADING_TEXT_SIZE);
+   if (availWidth <= 0 || titleHeight <= 0)
+   {
+      return;
+   }
+
+   float todayNetDollars = computeTodayNetDollars();
+   float yesterdayNetDollars = computeYesterdayNetDollars();
+
+   std::string todayText = formatTitleDollars(todayNetDollars);
+   Color todayColor = std::isnan(todayNetDollars)
+      ? Color::GRAY
+      : getNetValueColor(todayNetDollars, true);
+
+   std::string yesterdayText;
+   Color yesterdayColor = Color::GRAY;
+   if (!std::isnan(yesterdayNetDollars))
+   {
+      yesterdayText = "[" + formatTitleDollars(yesterdayNetDollars) + "]";
+      yesterdayColor = getNetValueColor(yesterdayNetDollars, true);
+   }
+
+   // Reference width for "$99.99 [$99.99]" (15 chars) keeps font size steady across $0..$99.99.
+   constexpr size_t REF_COMBINED_CHARS = 15;
+   uint8_t chosenSize = TABLE_TEXT_SIZE;
+   bool includeYesterday = !yesterdayText.empty();
+   if (includeYesterday)
+   {
+      size_t combinedChars = todayText.length() + 1 + yesterdayText.length();
+      size_t targetChars = max(REF_COMBINED_CHARS, combinedChars);
+      bool fitsCombined = false;
+      for (uint8_t sz = HEADING_TEXT_SIZE; sz >= TABLE_TEXT_SIZE; sz--)
+      {
+         if (static_cast<int16_t>(targetChars) * sketch.arduino.charW(sz) <= availWidth)
+         {
+            chosenSize = sz;
+            fitsCombined = true;
+            break;
+         }
+         if (sz == TABLE_TEXT_SIZE)
+         {
+            break;
+         }
+      }
+      if (!fitsCombined)
+      {
+         if (static_cast<int16_t>(combinedChars) * sketch.arduino.charW(TABLE_TEXT_SIZE) <= availWidth)
+         {
+            chosenSize = TABLE_TEXT_SIZE;
+         }
+         else
+         {
+            includeYesterday = false;
+            yesterdayText.clear();
+            yesterdayColor = Color::GRAY;
+         }
+      }
+   }
+
+   if (!includeYesterday)
+   {
+      chosenSize = TABLE_TEXT_SIZE;
+      for (uint8_t sz = HEADING_TEXT_SIZE; sz >= TABLE_TEXT_SIZE; sz--)
+      {
+         if (static_cast<int16_t>(todayText.length()) * sketch.arduino.charW(sz) <= availWidth)
+         {
+            chosenSize = sz;
+            break;
+         }
+         if (sz == TABLE_TEXT_SIZE)
+         {
+            break;
+         }
+      }
+   }
+
+   if (titleNet.hasDrawn &&
+      sketch.arduino.clearCount() == titleNet.lastClearCount &&
+      areaLeftX == titleNet.lastLeftX &&
+      chosenSize == titleNet.spriteTextSize &&
+      availWidth == titleNet.spriteWidth &&
+      todayText == titleNet.lastTodayText &&
+      yesterdayText == titleNet.lastYesterdayText &&
+      todayColor == titleNet.lastTodayColor &&
+      yesterdayColor == titleNet.lastYesterdayColor)
+   {
+      return;
+   }
+
+   if (!titleNet.spriteCreated || titleNet.spriteWidth != availWidth || titleNet.spriteTextSize != chosenSize)
+   {
+      if (titleNet.spriteCreated)
+      {
+         titleNet.sprite.unloadFont();
+         titleNet.sprite.deleteSprite();
+         titleNet.spriteCreated = false;
+      }
+      sketch.arduino.createSprite(titleNet.sprite, availWidth, titleHeight, chosenSize);
+      titleNet.spriteCreated = true;
+      titleNet.spriteWidth = availWidth;
+      titleNet.spriteTextSize = chosenSize;
+   }
+
+   int16_t todayW = static_cast<int16_t>(titleNet.sprite.textWidth(todayText.c_str()));
+   int16_t spaceW = includeYesterday ? static_cast<int16_t>(titleNet.sprite.textWidth(" ")) : 0;
+   int16_t yestW = includeYesterday ? static_cast<int16_t>(titleNet.sprite.textWidth(yesterdayText.c_str())) : 0;
+   int16_t totalW = todayW + spaceW + yestW;
+   int16_t textX = max<int16_t>(0, static_cast<int16_t>(availWidth - totalW));
+   int16_t textY = max<int16_t>(0, static_cast<int16_t>((titleHeight - sketch.arduino.charH(chosenSize)) / 2));
+
+   titleNet.sprite.fillScreen(static_cast<uint16_t>(Color::BLACK));
+   titleNet.sprite.setTextColor(static_cast<uint16_t>(todayColor), static_cast<uint16_t>(Color::BLACK));
+   titleNet.sprite.setCursor(textX, textY);
+   titleNet.sprite.print(todayText.c_str());
+
+   if (includeYesterday)
+   {
+      titleNet.sprite.setTextColor(static_cast<uint16_t>(yesterdayColor), static_cast<uint16_t>(Color::BLACK));
+      titleNet.sprite.setCursor(textX + todayW + spaceW, textY);
+      titleNet.sprite.print(yesterdayText.c_str());
+   }
+
+   titleNet.sprite.pushSprite(areaLeftX, 0);
+
+   titleNet.hasDrawn = true;
+   titleNet.lastClearCount = sketch.arduino.clearCount();
+   titleNet.lastLeftX = areaLeftX;
+   titleNet.lastTodayText = todayText;
+   titleNet.lastYesterdayText = yesterdayText;
+   titleNet.lastTodayColor = todayColor;
+   titleNet.lastYesterdayColor = yesterdayColor;
 }
 
 ///
@@ -755,7 +1052,13 @@ void drawBreakdownDynamic(
    float solarValue,
    float houseValue,
    float garageValue,
-   float barnValue)
+   float barnValue,
+   std::array<DisplayValue, NUM_BREAKDOWN_COLS>* yesterdayValues = nullptr,
+   float netYesterdayValue = NAN,
+   float solarYesterdayValue = NAN,
+   float houseYesterdayValue = NAN,
+   float garageYesterdayValue = NAN,
+   float barnYesterdayValue = NAN)
 {
    ASSERT(layout.bar != nullptr);
    ASSERT(values != nullptr);
@@ -793,12 +1096,41 @@ void drawBreakdownDynamic(
 
    float displayNet = toDisplayValue(breakdownNet);
    (*values)[BREAKDOWN_NET_COL].draw(displayNet, getNetValueColor(displayNet, displayUnit == DisplayUnit::COST));
+
+   if (layout.showTableYesterday && yesterdayValues != nullptr)
+   {
+      const std::array<float, BREAKDOWN_NET_COL> yestComponentValues = {
+         toDisplayValue(barnYesterdayValue),
+         toDisplayValue(garageYesterdayValue),
+         toDisplayValue(houseYesterdayValue),
+         toDisplayValue(solarYesterdayValue),
+      };
+      for (uint8_t i = 0; i < BREAKDOWN_NET_COL; i++)
+      {
+         std::string text = formatBracketedYesterday(yestComponentValues[i], false);
+         (*yesterdayValues)[i].draw(text, BREAKDOWN_COMPONENT_COLORS[i]);
+      }
+
+      float breakdownYestNet = (!std::isnan(solarYesterdayValue) &&
+         !std::isnan(houseYesterdayValue) &&
+         !std::isnan(garageYesterdayValue) &&
+         !std::isnan(barnYesterdayValue))
+         ? (solarYesterdayValue - (houseYesterdayValue + garageYesterdayValue + barnYesterdayValue))
+         : netYesterdayValue;
+      float displayYestNet = toDisplayValue(breakdownYestNet);
+      std::string yestNetText = formatBracketedYesterday(displayYestNet, true);
+      Color yestNetColor = std::isnan(displayYestNet)
+         ? Color::GRAY
+         : getNetValueColor(displayYestNet, displayUnit == DisplayUnit::COST);
+      (*yesterdayValues)[BREAKDOWN_NET_COL].draw(yestNetText, yestNetColor);
+   }
 }
 
 ///
 /// <summary>
 /// Updates and renders a 6-row horizontal bar section (Solar, Total, House, Garage, and
-/// Barn component bars plus a center-zero Net bar) and its right-aligned numeric readouts.
+/// Barn component bars plus a center-zero Net bar) and its right-aligned numeric readouts
+/// (plus optional bracketed yesterday-at-current-time readouts for the Today section).
 /// </summary>
 /// <param name="layout">Laid-out multi-bar widgets and row coordinates.</param>
 /// <param name="values">Five right-aligned DisplayValue widgets for Solar, Total, House, Garage, and Barn.</param>
@@ -819,7 +1151,15 @@ void drawMultiBarDynamic(
    float totalValue,
    float houseValue,
    float garageValue,
-   float barnValue)
+   float barnValue,
+   std::array<DisplayValue, NUM_MULTI_BARS>* yesterdayValues = nullptr,
+   DisplayValue* netYesterdayWidget = nullptr,
+   float netYesterdayValue = NAN,
+   float solarYesterdayValue = NAN,
+   float totalYesterdayValue = NAN,
+   float houseYesterdayValue = NAN,
+   float garageYesterdayValue = NAN,
+   float barnYesterdayValue = NAN)
 {
    ASSERT(values != nullptr);
    ASSERT(netValueWidget != nullptr);
@@ -832,6 +1172,15 @@ void drawMultiBarDynamic(
       garageValue,
       barnValue,
    };
+   const std::array<float, NUM_MULTI_BARS> yestBarValues = {
+      solarYesterdayValue,
+      totalYesterdayValue,
+      houseYesterdayValue,
+      garageYesterdayValue,
+      barnYesterdayValue,
+   };
+   const bool drawYesterday = layout.showYesterday && yesterdayValues != nullptr && netYesterdayWidget != nullptr;
+
    for (uint8_t i = 0; i < NUM_MULTI_BARS; i++)
    {
       ASSERT(layout.bars[i] != nullptr);
@@ -840,12 +1189,26 @@ void drawMultiBarDynamic(
       layout.bars[i]->set(std::isnan(v) ? 0.0f : v);
       layout.bars[i]->draw(&sketch.arduino.display);
       (*values)[i].draw(toDisplayValue(v), MULTI_BAR_COLORS[i]);
+      if (drawYesterday)
+      {
+         std::string yestText = formatBracketedYesterday(toDisplayValue(yestBarValues[i]), false);
+         (*yesterdayValues)[i].draw(yestText, MULTI_BAR_COLORS[i]);
+      }
    }
 
    layout.netBar->set(std::isnan(netValue) ? 0.0f : netValue);
    layout.netBar->draw(&sketch.arduino.display);
    float displayNet = computeDisplayNet(solarValue, totalValue, netValue);
    netValueWidget->draw(displayNet, getNetValueColor(displayNet, displayUnit == DisplayUnit::COST));
+   if (drawYesterday)
+   {
+      float displayYestNet = computeDisplayNet(solarYesterdayValue, totalYesterdayValue, netYesterdayValue);
+      std::string yestNetText = formatBracketedYesterday(displayYestNet, true);
+      Color yestNetColor = std::isnan(displayYestNet)
+         ? Color::GRAY
+         : getNetValueColor(displayYestNet, displayUnit == DisplayUnit::COST);
+      netYesterdayWidget->draw(yestNetText, yestNetColor);
+   }
 }
 
 ///
@@ -910,7 +1273,15 @@ void drawTodayDynamic()
          latestReadings.consumptionTodayKwh,
          latestReadings.houseTodayKwh,
          latestReadings.garageTodayKwh,
-         latestReadings.barnTodayKwh);
+         latestReadings.barnTodayKwh,
+         &todayBarYesterdayValues,
+         &todayNetBarYesterdayValue,
+         netYesterdayEnergyKwh,
+         latestReadings.productionYesterdayKwh,
+         latestReadings.consumptionYesterdayKwh,
+         latestReadings.houseYesterdayKwh,
+         latestReadings.garageYesterdayKwh,
+         latestReadings.barnYesterdayKwh);
    }
    else
    {
@@ -921,7 +1292,13 @@ void drawTodayDynamic()
          latestReadings.productionTodayKwh,
          latestReadings.houseTodayKwh,
          latestReadings.garageTodayKwh,
-         latestReadings.barnTodayKwh);
+         latestReadings.barnTodayKwh,
+         &todayBreakdownYesterdayValues,
+         netYesterdayEnergyKwh,
+         latestReadings.productionYesterdayKwh,
+         latestReadings.houseYesterdayKwh,
+         latestReadings.garageYesterdayKwh,
+         latestReadings.barnYesterdayKwh);
    }
 }
 
@@ -1250,15 +1627,21 @@ void drawFields()
 void layoutBreakdownColumns(
    BreakdownLayout* layout,
    const Rect16& sectionRect,
-   std::array<DisplayValue, NUM_BREAKDOWN_COLS>* values)
+   std::array<DisplayValue, NUM_BREAKDOWN_COLS>* values,
+   std::array<DisplayValue, NUM_BREAKDOWN_COLS>* yesterdayValues = nullptr)
 {
    ASSERT(layout != nullptr);
    ASSERT(values != nullptr);
 
+   const bool hasYesterday = layout->showTableYesterday && yesterdayValues != nullptr;
+   std::array<int16_t, NUM_BREAKDOWN_COLS> colWidths = {};
    int32_t totalColWidth = 0;
    for (uint8_t i = 0; i < NUM_BREAKDOWN_COLS; i++)
    {
-      totalColWidth += (*values)[i].width();
+      colWidths[i] = hasYesterday
+         ? max((*values)[i].width(), (*yesterdayValues)[i].width())
+         : (*values)[i].width();
+      totalColWidth += colWidths[i];
    }
 
    int32_t totalGap = static_cast<int32_t>(sectionRect.width) - totalColWidth;
@@ -1268,9 +1651,13 @@ void layoutBreakdownColumns(
       constexpr int32_t numGaps = static_cast<int32_t>(NUM_BREAKDOWN_COLS - 1);
       for (uint8_t i = 0; i < NUM_BREAKDOWN_COLS; i++)
       {
-         int16_t colWidth = (*values)[i].width();
+         int16_t colWidth = colWidths[i];
          layout->colCenterX[i] = static_cast<int16_t>(cursorX + colWidth / 2);
          (*values)[i].setPosition(layout->colCenterX[i], layout->tableValueY);
+         if (hasYesterday)
+         {
+            (*yesterdayValues)[i].setPosition(layout->colCenterX[i], layout->tableYesterdayY);
+         }
          if (i + 1 < NUM_BREAKDOWN_COLS)
          {
             int32_t gap = (totalGap * static_cast<int32_t>(i + 1)) / numGaps -
@@ -1287,6 +1674,10 @@ void layoutBreakdownColumns(
          int16_t slotRight = sectionRect.x + (sectionRect.width * (i + 1)) / NUM_BREAKDOWN_COLS;
          layout->colCenterX[i] = (slotLeft + slotRight) / 2;
          (*values)[i].setPosition(layout->colCenterX[i], layout->tableValueY);
+         if (hasYesterday)
+         {
+            (*yesterdayValues)[i].setPosition(layout->colCenterX[i], layout->tableYesterdayY);
+         }
       }
    }
 }
@@ -1302,6 +1693,7 @@ void layoutBreakdownColumns(
 /// <param name="values">Five centered DisplayValue widgets for Barn, Garage, House, Solar, and Net.</param>
 /// <param name="rowHeight">Character pixel height at TABLE_TEXT_SIZE.</param>
 /// <param name="itemGap">Vertical gap in pixels between the axis labels and the bar.</param>
+/// <param name="yesterdayValues">Optional five centered DisplayValue widgets for yesterday values below today's row.</param>
 ///
 void initBreakdownLayout(
    BreakdownLayout* layout,
@@ -1309,13 +1701,24 @@ void initBreakdownLayout(
    RangeF range,
    std::array<DisplayValue, NUM_BREAKDOWN_COLS>* values,
    int16_t rowHeight,
-   int16_t itemGap)
+   int16_t itemGap,
+   std::array<DisplayValue, NUM_BREAKDOWN_COLS>* yesterdayValues = nullptr)
 {
    ASSERT(layout != nullptr);
    ASSERT(values != nullptr);
 
    layout->showTableHeaders = isLargeDisplay;
-   layout->tableValueY = sectionRect.y + sectionRect.height - rowHeight;
+   layout->showTableYesterday = isLargeDisplay && yesterdayValues != nullptr;
+   if (layout->showTableYesterday)
+   {
+      layout->tableYesterdayY = sectionRect.y + sectionRect.height - rowHeight;
+      layout->tableValueY = layout->tableYesterdayY - BREAKDOWN_HEADER_GAP_PX - rowHeight;
+   }
+   else
+   {
+      layout->tableValueY = sectionRect.y + sectionRect.height - rowHeight;
+      layout->tableYesterdayY = layout->tableValueY;
+   }
    layout->tableHeaderY = layout->showTableHeaders
       ? (layout->tableValueY - BREAKDOWN_HEADER_GAP_PX - rowHeight)
       : layout->tableValueY;
@@ -1337,7 +1740,7 @@ void initBreakdownLayout(
       NET_MARKER_COLOR,
       BAR_TRACK_COLOR);
 
-   layoutBreakdownColumns(layout, sectionRect, values);
+   layoutBreakdownColumns(layout, sectionRect, values, yesterdayValues);
 }
 
 ///
@@ -1583,6 +1986,12 @@ void initLayout()
    nowTouchRect = Rect16(0, nowChartY, displayWidth, splitY - nowChartY);
    todayTouchRect = Rect16(0, splitY, displayWidth, displayHeight - splitY);
 
+   int16_t headingCharW = sketch.arduino.charW(HEADING_TEXT_SIZE);
+   int16_t titlePadX = headingCharW / 2;
+   int16_t detailsArrowEndX = 2 + titleHeight * 9 / 16;
+   int16_t detailsTitleX = detailsArrowEndX + titlePadX;
+   titleNet.mainLeftX = static_cast<int16_t>(strlen(MAIN_TITLE_TEXT)) * headingCharW + titlePadX;
+   titleNet.detailsLeftX = detailsTitleX + static_cast<int16_t>(strlen(DETAILS_TITLE_TEXT)) * headingCharW + titlePadX;
 #ifdef ARDUINO_TOUCH_SUPPORTED
    int16_t baseGearRadius = min<int16_t>(14, max<int16_t>(10, static_cast<int16_t>((titleHeight - 2 * GEAR_MARGIN_PX) / 2)));
    gearRadius = max<int16_t>(9, static_cast<int16_t>(std::lround(baseGearRadius * 0.9f)));
@@ -1591,14 +2000,14 @@ void initLayout()
    gearTouchRect = Rect16(displayWidth - GEAR_TAP_WIDTH_PX, 0, GEAR_TAP_WIDTH_PX, titleHeight + topGap);
    titleTouchRect = Rect16(0, 0, displayWidth - GEAR_TAP_WIDTH_PX, titleHeight + topGap);
    int16_t gearLeftX = gearCenterX - gearRadius;
-   int16_t titleNetRightX = min<int16_t>(
+   titleNet.rightX = min<int16_t>(
       titleTouchRect.x + titleTouchRect.width,
-      gearLeftX - TITLE_NET_GEAR_GAP_CHARS * sketch.arduino.charW(HEADING_TEXT_SIZE));
+      gearLeftX - TITLE_NET_GEAR_GAP_CHARS * headingCharW);
 #else
    titleTouchRect = Rect16(0, 0, displayWidth, titleHeight + topGap);
-   int16_t titleNetRightX = displayWidth;
+   titleNet.rightX = displayWidth;
 #endif
-   titleNetValue.setPosition(titleNetRightX, 0);
+   invalidateTitleNet();
 
    nowSummaryRow.setBounds(chartX, nowRowY, chartWidth);
 
@@ -1606,19 +2015,35 @@ void initLayout()
    RangeF energyRange(-MAX_ENERGY_KWH, MAX_ENERGY_KWH);
 
    initBreakdownLayout(&nowBreakdown, nowSectionRect, powerRange, &nowBreakdownValues, rowHeight, itemGap);
-   initBreakdownLayout(&todayBreakdown, todaySectionRect, energyRange, &todayBreakdownValues, rowHeight, itemGap);
+   initBreakdownLayout(&todayBreakdown, todaySectionRect, energyRange, &todayBreakdownValues, rowHeight, itemGap, &todayBreakdownYesterdayValues);
 
    // Reserve enough right-side value width for both kW/kWh and $/hr/$ formats so bar edges
-   // and center-zero lines stay aligned across sections and across unit mode switches.
-   size_t maxNetFormatChars = max(Format("+###.# kWh").length(), Format("+$##.##/hr").length());
-   int16_t maxNetValueWidth = static_cast<int16_t>(maxNetFormatChars) * charWidth;
+   // stay steady across unit mode switches, plus room for bracketed yesterday values next
+   // to Today's current values when sufficient bar width remains.
+   size_t maxNowFormatChars = max(Format("+##.# kW").length(), Format("+$##.##/hr").length());
+   int16_t maxNowValueWidth = static_cast<int16_t>(maxNowFormatChars) * charWidth;
    int16_t barLeftX = contentLeftX + MULTI_BAR_LABEL_CHARS * charWidth + CHART_LABEL_GAP_PX;
-   int16_t barRightX = displayWidth - maxNetValueWidth - CHART_LABEL_GAP_PX;
-   int16_t barWidth = max<int16_t>(16, barRightX - barLeftX);
-   multiBarValuesLeftX = barRightX;
+   int16_t nowBarRightX = displayWidth - maxNowValueWidth - CHART_LABEL_GAP_PX;
+   int16_t nowBarWidth = max<int16_t>(16, nowBarRightX - barLeftX);
+   multiBarValuesLeftX = nowBarRightX;
 
-   initMultiBarLayout(&nowMultiBar, nowSectionRect, MAX_POWER_KW, &nowBarValues, &nowNetBarValue, barLeftX, barWidth, displayWidth, rowHeight);
-   initMultiBarLayout(&todayMultiBar, todaySectionRect, MAX_ENERGY_KWH, &todayBarValues, &todayNetBarValue, barLeftX, barWidth, displayWidth, rowHeight);
+   size_t todayKwhTotalChars = Format("+###.# kWh").length() + TODAY_YESTERDAY_GAP_CHARS + YESTERDAY_NET_KWH_CHARS;
+   size_t todayCostTotalChars = Format("+$###.##").length() + TODAY_YESTERDAY_GAP_CHARS + YESTERDAY_NET_COST_CHARS;
+   int16_t maxTodayWithYestWidth = static_cast<int16_t>(max(todayKwhTotalChars, todayCostTotalChars)) * charWidth;
+   int16_t todayBarRightWithYest = displayWidth - maxTodayWithYestWidth - CHART_LABEL_GAP_PX;
+   bool showTodayBarYesterday = (todayBarRightWithYest - barLeftX) >= MULTI_BAR_MIN_YESTERDAY_BAR_WIDTH_PX;
+
+   size_t maxTodayOnlyChars = max(Format("+###.# kWh").length(), Format("+$###.##").length());
+   int16_t todayBarRightX = showTodayBarYesterday
+      ? todayBarRightWithYest
+      : (displayWidth - static_cast<int16_t>(maxTodayOnlyChars) * charWidth - CHART_LABEL_GAP_PX);
+   int16_t todayBarWidth = max<int16_t>(16, todayBarRightX - barLeftX);
+   todayMultiBarValuesLeftX = todayBarRightX;
+
+   nowMultiBar.showYesterday = false;
+   todayMultiBar.showYesterday = showTodayBarYesterday;
+   initMultiBarLayout(&nowMultiBar, nowSectionRect, MAX_POWER_KW, &nowBarValues, &nowNetBarValue, barLeftX, nowBarWidth, displayWidth, rowHeight);
+   initMultiBarLayout(&todayMultiBar, todaySectionRect, MAX_ENERGY_KWH, &todayBarValues, &todayNetBarValue, barLeftX, todayBarWidth, displayWidth, rowHeight);
    initExpandedBarLayout(&expandedBarLayout, expandedSectionRect, &expandedBarValues, displayWidth, charWidth, rowHeight);
 
    todayChart = new MovingBarChart(
@@ -1644,20 +2069,31 @@ void applyMainUnitFormats()
    const Format nowNetFormat = useCost ? Format("+$##.##/hr") : Format("+##.# kW");
    const Format todayFormat = useCost ? Format("$###.##") : Format("###.# kWh");
    const Format todayNetFormat = useCost ? Format("+$###.##") : Format("+###.# kWh");
+   const size_t yestCompChars = useCost ? YESTERDAY_COST_CHARS : YESTERDAY_KWH_CHARS;
+   const size_t yestNetChars = useCost ? YESTERDAY_NET_COST_CHARS : YESTERDAY_NET_KWH_CHARS;
+   const Format yestBarFormat(yestNetChars);
 
    int16_t displayWidth = sketch.arduino.width();
+   int16_t charWidth = sketch.arduino.charW(TABLE_TEXT_SIZE);
+   int16_t todayBarValueRightX = todayMultiBar.showYesterday
+      ? static_cast<int16_t>(displayWidth - static_cast<int16_t>(yestNetChars + TODAY_YESTERDAY_GAP_CHARS) * charWidth)
+      : displayWidth;
 
    for (uint8_t i = 0; i < NUM_MULTI_BARS; i++)
    {
       nowBarValues[i].setFormat(nowFormat);
       nowBarValues[i].setPosition(displayWidth, nowMultiBar.barTextY[i]);
       todayBarValues[i].setFormat(todayFormat);
-      todayBarValues[i].setPosition(displayWidth, todayMultiBar.barTextY[i]);
+      todayBarValues[i].setPosition(todayBarValueRightX, todayMultiBar.barTextY[i]);
+      todayBarYesterdayValues[i].setFormat(yestBarFormat);
+      todayBarYesterdayValues[i].setPosition(displayWidth, todayMultiBar.barTextY[i]);
    }
    nowNetBarValue.setFormat(nowNetFormat);
    nowNetBarValue.setPosition(displayWidth, nowMultiBar.netBarTextY);
    todayNetBarValue.setFormat(todayNetFormat);
-   todayNetBarValue.setPosition(displayWidth, todayMultiBar.netBarTextY);
+   todayNetBarValue.setPosition(todayBarValueRightX, todayMultiBar.netBarTextY);
+   todayNetBarYesterdayValue.setFormat(yestBarFormat);
+   todayNetBarYesterdayValue.setPosition(displayWidth, todayMultiBar.netBarTextY);
 
    nowUsageField.setFormat(nowFormat);
    nowSolarField.setFormat(nowFormat);
@@ -1669,9 +2105,10 @@ void applyMainUnitFormats()
       bool isNet = (i == BREAKDOWN_NET_COL);
       nowBreakdownValues[i].setFormat(isNet ? nowNetFormat : nowFormat);
       todayBreakdownValues[i].setFormat(isNet ? todayNetFormat : todayFormat);
+      todayBreakdownYesterdayValues[i].setFormat(Format(isNet ? yestNetChars : yestCompChars));
    }
    layoutBreakdownColumns(&nowBreakdown, nowSectionRect, &nowBreakdownValues);
-   layoutBreakdownColumns(&todayBreakdown, todaySectionRect, &todayBreakdownValues);
+   layoutBreakdownColumns(&todayBreakdown, todaySectionRect, &todayBreakdownValues, &todayBreakdownYesterdayValues);
 
    appliedMainUnit = displayUnit;
    mainFormatsApplied = true;
@@ -2198,7 +2635,8 @@ void drawBreakdownLabels(
 void renderBreakdownStatic(
    const BreakdownLayout& layout,
    std::array<DisplayValue, NUM_BREAKDOWN_COLS>* values,
-   const char* maxLabel)
+   const char* maxLabel,
+   std::array<DisplayValue, NUM_BREAKDOWN_COLS>* yesterdayValues = nullptr)
 {
    ASSERT(layout.bar != nullptr);
    ASSERT(values != nullptr);
@@ -2209,6 +2647,10 @@ void renderBreakdownStatic(
    for (uint8_t i = 0; i < NUM_BREAKDOWN_COLS; i++)
    {
       (*values)[i].invalidate();
+      if (layout.showTableYesterday && yesterdayValues != nullptr)
+      {
+         (*yesterdayValues)[i].invalidate();
+      }
    }
 
    layout.bar->reset();
@@ -2222,11 +2664,15 @@ void renderBreakdownStatic(
 /// <param name="layout">Laid-out multi-bar widgets and row coordinates.</param>
 /// <param name="values">Five right-aligned DisplayValue widgets for Solar, Total, House, Garage, and Barn.</param>
 /// <param name="netValueWidget">Right-aligned DisplayValue widget for the signed Net readout.</param>
+/// <param name="yesterdayValues">Optional five right-aligned yesterday DisplayValue widgets.</param>
+/// <param name="netYesterdayWidget">Optional right-aligned yesterday Net DisplayValue widget.</param>
 ///
 void renderMultiBarStatic(
    const MultiBarLayout& layout,
    std::array<DisplayValue, NUM_MULTI_BARS>* values,
-   DisplayValue* netValueWidget)
+   DisplayValue* netValueWidget,
+   std::array<DisplayValue, NUM_MULTI_BARS>* yesterdayValues = nullptr,
+   DisplayValue* netYesterdayWidget = nullptr)
 {
    ASSERT(values != nullptr);
    ASSERT(netValueWidget != nullptr);
@@ -2245,6 +2691,10 @@ void renderMultiBarStatic(
       sketch.arduino.print(MULTI_BAR_LABELS[i], Color::GRAY);
       layout.bars[i]->reset();
       (*values)[i].invalidate();
+      if (layout.showYesterday && yesterdayValues != nullptr)
+      {
+         (*yesterdayValues)[i].invalidate();
+      }
    }
 
    int16_t netLabelX = labelRightX - static_cast<int16_t>(strlen("Net")) * charWidth;
@@ -2252,6 +2702,10 @@ void renderMultiBarStatic(
    sketch.arduino.print("Net", Color::GRAY);
    layout.netBar->reset();
    netValueWidget->invalidate();
+   if (layout.showYesterday && netYesterdayWidget != nullptr)
+   {
+      netYesterdayWidget->invalidate();
+   }
 }
 
 #ifdef ARDUINO_TOUCH_SUPPORTED
@@ -2522,12 +2976,17 @@ void renderTodaySection(bool clearArea)
 
    if (bottomViewMode == BottomViewMode::BARS)
    {
-      renderMultiBarStatic(todayMultiBar, &todayBarValues, &todayNetBarValue);
+      renderMultiBarStatic(
+         todayMultiBar,
+         &todayBarValues,
+         &todayNetBarValue,
+         &todayBarYesterdayValues,
+         &todayNetBarYesterdayValue);
    }
    else
    {
       std::string maxLabel = formatAxisMaxLabel(useCost ? (MAX_ENERGY_KWH * ratePerKwh) : MAX_ENERGY_KWH);
-      renderBreakdownStatic(todayBreakdown, &todayBreakdownValues, maxLabel.c_str());
+      renderBreakdownStatic(todayBreakdown, &todayBreakdownValues, maxLabel.c_str(), &todayBreakdownYesterdayValues);
    }
 
    drawTodayDynamic();
@@ -2633,16 +3092,19 @@ void clearMultiBarValueOverhang(
    const MultiBarLayout& layout,
    const std::array<DisplayValue, NUM_MULTI_BARS>& values,
    const DisplayValue& netValueWidget,
+   int16_t valuesLeftX,
    int16_t displayWidth,
    int16_t rowHeight)
 {
    for (uint8_t i = 0; i < NUM_MULTI_BARS; i++)
    {
-      int16_t clearWidth = (displayWidth - values[i].width()) - multiBarValuesLeftX;
+      int16_t clearWidth = layout.showYesterday
+         ? (displayWidth - valuesLeftX)
+         : ((displayWidth - values[i].width()) - valuesLeftX);
       if (clearWidth > 0)
       {
          sketch.arduino.display.fillRect(
-            multiBarValuesLeftX,
+            valuesLeftX,
             layout.barTextY[i],
             clearWidth,
             rowHeight,
@@ -2650,11 +3112,13 @@ void clearMultiBarValueOverhang(
       }
    }
 
-   int16_t netClearWidth = (displayWidth - netValueWidget.width()) - multiBarValuesLeftX;
+   int16_t netClearWidth = layout.showYesterday
+      ? (displayWidth - valuesLeftX)
+      : ((displayWidth - netValueWidget.width()) - valuesLeftX);
    if (netClearWidth > 0)
    {
       sketch.arduino.display.fillRect(
-         multiBarValuesLeftX,
+         valuesLeftX,
          layout.netBarTextY,
          netClearWidth,
          rowHeight,
@@ -2753,7 +3217,7 @@ void toggleDisplayUnit()
    // Top section numbers and scale labels (bars/chart left untouched)
    if (topViewMode == TopViewMode::BARS)
    {
-      clearMultiBarValueOverhang(nowMultiBar, nowBarValues, nowNetBarValue, displayWidth, rowHeight);
+      clearMultiBarValueOverhang(nowMultiBar, nowBarValues, nowNetBarValue, multiBarValuesLeftX, displayWidth, rowHeight);
    }
    else if (topViewMode == TopViewMode::BREAKDOWN)
    {
@@ -2800,7 +3264,7 @@ void toggleDisplayUnit()
    // Bottom section numbers and scale labels (bars left untouched)
    if (bottomViewMode == BottomViewMode::BARS)
    {
-      clearMultiBarValueOverhang(todayMultiBar, todayBarValues, todayNetBarValue, displayWidth, rowHeight);
+      clearMultiBarValueOverhang(todayMultiBar, todayBarValues, todayNetBarValue, todayMultiBarValuesLeftX, displayWidth, rowHeight);
    }
    else
    {
@@ -2830,7 +3294,7 @@ void drawTitle(bool clearArea)
          titleTouchRect.width,
          titleTouchRect.height,
          static_cast<uint16_t>(Color::BLACK));
-      titleNetValue.invalidate();
+      invalidateTitleNet();
    }
 
    sketch.arduino.setTextSize(HEADING_TEXT_SIZE);
@@ -3012,7 +3476,7 @@ void handleTouch()
    }
    else if (todayTouchRect.contains(tap))
    {
-      if (bottomViewMode == BottomViewMode::BARS && tap.x >= multiBarValuesLeftX)
+      if (bottomViewMode == BottomViewMode::BARS && tap.x >= todayMultiBarValuesLeftX)
       {
          toggleDisplayUnit();
       }
@@ -3054,6 +3518,10 @@ void onTelemetrySample(const std::string& topic, double value, int64_t dtMicros)
    {
       latestReadings.productionTodayKwh = max(0.0f, static_cast<float>(value));
    }
+   else if (topic == POWER_SOLAR_YESTERDAY_TOPIC)
+   {
+      latestReadings.productionYesterdayKwh = max(0.0f, static_cast<float>(value));
+   }
    else if (topic == POWER_TOTAL_TOPIC)
    {
       latestReadings.consumptionKw = max(0.0f, static_cast<float>(value) / WATTS_PER_KW);
@@ -3061,6 +3529,10 @@ void onTelemetrySample(const std::string& topic, double value, int64_t dtMicros)
    else if (topic == POWER_DAILY_TOPIC)
    {
       latestReadings.consumptionTodayKwh = max(0.0f, static_cast<float>(value));
+   }
+   else if (topic == POWER_TOTAL_YESTERDAY_TOPIC)
+   {
+      latestReadings.consumptionYesterdayKwh = max(0.0f, static_cast<float>(value));
    }
    else if (topic == POWER_HOUSE_TOPIC)
    {
@@ -3070,6 +3542,10 @@ void onTelemetrySample(const std::string& topic, double value, int64_t dtMicros)
    {
       latestReadings.houseTodayKwh = max(0.0f, static_cast<float>(value));
    }
+   else if (topic == POWER_HOUSE_YESTERDAY_TOPIC)
+   {
+      latestReadings.houseYesterdayKwh = max(0.0f, static_cast<float>(value));
+   }
    else if (topic == POWER_GARAGE_TOPIC)
    {
       latestReadings.garageKw = max(0.0f, static_cast<float>(value) / WATTS_PER_KW);
@@ -3078,6 +3554,10 @@ void onTelemetrySample(const std::string& topic, double value, int64_t dtMicros)
    {
       latestReadings.garageTodayKwh = max(0.0f, static_cast<float>(value));
    }
+   else if (topic == POWER_GARAGE_YESTERDAY_TOPIC)
+   {
+      latestReadings.garageYesterdayKwh = max(0.0f, static_cast<float>(value));
+   }
    else if (topic == POWER_BARN_TOPIC)
    {
       latestReadings.barnKw = max(0.0f, static_cast<float>(value) / WATTS_PER_KW);
@@ -3085,6 +3565,10 @@ void onTelemetrySample(const std::string& topic, double value, int64_t dtMicros)
    else if (topic == POWER_BARN_DAILY_TOPIC)
    {
       latestReadings.barnTodayKwh = max(0.0f, static_cast<float>(value));
+   }
+   else if (topic == POWER_BARN_YESTERDAY_TOPIC)
+   {
+      latestReadings.barnYesterdayKwh = max(0.0f, static_cast<float>(value));
    }
    else
    {
@@ -3115,6 +3599,13 @@ void onTelemetrySample(const std::string& topic, double value, int64_t dtMicros)
       float roundedProdKwh = std::round(latestReadings.productionTodayKwh * 10.0f) / 10.0f;
       float roundedConsKwh = std::round(latestReadings.consumptionTodayKwh * 10.0f) / 10.0f;
       netEnergyKwh = roundedProdKwh - roundedConsKwh;
+   }
+
+   if (!std::isnan(latestReadings.productionYesterdayKwh) && !std::isnan(latestReadings.consumptionYesterdayKwh))
+   {
+      float roundedProdYest = std::round(latestReadings.productionYesterdayKwh * 10.0f) / 10.0f;
+      float roundedConsYest = std::round(latestReadings.consumptionYesterdayKwh * 10.0f) / 10.0f;
+      netYesterdayEnergyKwh = roundedProdYest - roundedConsYest;
    }
 
    readingsDirty = true;
@@ -3187,6 +3678,19 @@ std::string formatReadings()
           << " (" << formatMetric(latestReadings.garageTodayKwh, "kWh today") << "), "
           << "Barn: " << formatMetric(latestReadings.barnKw, "kW")
           << " (" << formatMetric(latestReadings.barnTodayKwh, "kWh today") << ")";
+   if (!std::isnan(latestReadings.productionYesterdayKwh) ||
+      !std::isnan(latestReadings.consumptionYesterdayKwh) ||
+      !std::isnan(latestReadings.houseYesterdayKwh) ||
+      !std::isnan(latestReadings.garageYesterdayKwh) ||
+      !std::isnan(latestReadings.barnYesterdayKwh))
+   {
+      stream << ", Yesterday: Solar " << formatMetric(latestReadings.productionYesterdayKwh, "kWh")
+             << ", Usage " << formatMetric(latestReadings.consumptionYesterdayKwh, "kWh")
+             << ", Net " << formatMetric(netYesterdayEnergyKwh, "kWh")
+             << ", House " << formatMetric(latestReadings.houseYesterdayKwh, "kWh")
+             << ", Garage " << formatMetric(latestReadings.garageYesterdayKwh, "kWh")
+             << ", Barn " << formatMetric(latestReadings.barnYesterdayKwh, "kWh");
+   }
    return stream.str();
 }
 
