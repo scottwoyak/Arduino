@@ -18,7 +18,8 @@
 // calibration). SetConfig ct1 100SC selects a preset by name and applies it immediately.
 // Changing a circuit or device location removes obsolete telemetry topics and registers
 // the current names. Telemetry publishing can be paused and resumed from the main display
-// or via SetConfig telemetry=on|off.
+// or via SetConfig telemetry=on|off. The display backlight can also be queried or set
+// remotely via the Wake and Backlight [on|dim|off|0-100] commands.
 //
 // Mux + ESP32-P4 ADC1 + ZMPT101B wiring (Waveshare ESP32-P4 4.3" Touch LCD, 40-pin header):
 //     P4 Pin / GPIO   Wire color   PCB connection
@@ -71,7 +72,7 @@
 #include "Timer.h"
 #include "WiFiSettings.h"
 
-const auto VERSION = MakeVersion("1.6");
+const auto VERSION = MakeVersion("1.8");
 constexpr auto SKETCH_NAME = "Power_Publisher";
 constexpr auto PREF_NAMESPACE = SKETCH_NAME;
 constexpr auto LEGACY_PREF_NAMESPACE = "ConsMeter";
@@ -1619,6 +1620,7 @@ constexpr size_t NO_SWAP_CHANNEL = NUM_CT_INPUTS;
 Timer displayDimTimer(DISPLAY_DIM_TIMEOUT_M * 60UL * 1000UL);
 Timer channelHoldTimer(SWAP_HOLD_MS);
 bool displayDimmed = false;
+float displayBacklightLevel = DISPLAY_ON_LEVEL;
 std::array<bool, NUM_CT_INPUTS> lastPhysicalConnected = {};
 bool lastVoltageConnected = false;
 bool showingSettings = false;
@@ -2501,6 +2503,152 @@ void updateDisplay()
 
 ///
 /// <summary>
+/// Sets the display backlight brightness level (0.0 to 1.0), updates dimmed state,
+/// and resets the inactivity dim timer whenever the display is awake.
+/// </summary>
+/// <param name="level">Target backlight level from 0.0 (off) to 1.0 (full).</param>
+/// <param name="dimmed">True if the display is dimmed or off; false if awake.</param>
+///
+void setDisplayBacklight(float level, bool dimmed)
+{
+   if (level < 0.0f)
+   {
+      level = 0.0f;
+   }
+   else if (level > 1.0f)
+   {
+      level = 1.0f;
+   }
+
+   displayBacklightLevel = level;
+   displayDimmed = dimmed;
+   if (level <= 0.0f)
+   {
+      sketch.arduino.displayOff();
+   }
+   else
+   {
+      sketch.arduino.displayLevel(level);
+   }
+
+   if (!dimmed)
+   {
+      displayDimTimer.reset();
+   }
+}
+
+///
+/// <summary>
+/// Formats the current display backlight percentage and state (on, dim, or off).
+/// </summary>
+/// <returns>Formatted backlight status string, e.g. "50% (on)" or "5% (dim)".</returns>
+///
+std::string formatBacklightStatus()
+{
+   int percent = static_cast<int>(std::lround(displayBacklightLevel * 100.0f));
+   const char* state = displayBacklightLevel <= 0.0f ? "off" : (displayDimmed ? "dim" : "on");
+   return std::to_string(percent) + "% (" + state + ")";
+}
+
+constexpr std::array<DeviceServerClient::CommandInfo, 3> SKETCH_COMMANDS = { {
+   {
+      "Backlight",
+      "Gets or sets display backlight brightness (on, dim, off, or 0-100)",
+      { "bl" },
+      {
+         { "level", "on, dim, off, or 0-100; omit to query", false },
+      },
+      false,
+      { "Sketch" },
+   },
+   {
+      "Wake",
+      "Wakes the display backlight to active brightness and resets the dim timer",
+      {},
+      {},
+      false,
+      { "Sketch" },
+   },
+   {
+      "VoltageWave",
+      "Captures 100 raw 1 kHz AC voltage samples (min/max/mean, wideband vs 60 Hz RMS, raw mV)",
+      { "vw" },
+      {},
+      false,
+      { "Sketch" },
+   },
+} };
+
+///
+/// <summary>
+/// Handles sketch-specific DeviceServer commands ("Wake", "Backlight", and "VoltageWave").
+/// </summary>
+/// <param name="command">Normalized command text received from DeviceServer.</param>
+///
+void onSketchCommand(const char* command)
+{
+   std::istringstream stream(command);
+   std::string verb;
+   std::string arg;
+   stream >> verb >> arg;
+
+   if (strcasecmp(verb.c_str(), "Wake") == 0)
+   {
+      setDisplayBacklight(DISPLAY_ON_LEVEL, false);
+      DeviceServerClient::respond(("backlight=" + formatBacklightStatus()).c_str());
+      return;
+   }
+
+   if (strcasecmp(verb.c_str(), "VoltageWave") == 0)
+   {
+      DeviceServerClient::respond(powerSensor.captureVoltageWaveform().c_str());
+      return;
+   }
+
+   if (strcasecmp(verb.c_str(), "Backlight") == 0)
+   {
+      if (arg.empty())
+      {
+         DeviceServerClient::respond(("backlight=" + formatBacklightStatus()).c_str());
+         return;
+      }
+
+      if (strcasecmp(arg.c_str(), "on") == 0 || strcasecmp(arg.c_str(), "wake") == 0)
+      {
+         setDisplayBacklight(DISPLAY_ON_LEVEL, false);
+      }
+      else if (strcasecmp(arg.c_str(), "dim") == 0)
+      {
+         setDisplayBacklight(DISPLAY_DIM_LEVEL, true);
+      }
+      else if (strcasecmp(arg.c_str(), "off") == 0)
+      {
+         setDisplayBacklight(0.0f, true);
+      }
+      else
+      {
+         char* endPtr = nullptr;
+         float percent = std::strtof(arg.c_str(), &endPtr);
+         if (endPtr == arg.c_str() || *endPtr != '\0' || !std::isfinite(percent) || percent < 0.0f || percent > 100.0f)
+         {
+            DeviceServerClient::respond("Error: usage Backlight [on|dim|off|0-100]");
+            return;
+         }
+
+         float level = percent / 100.0f;
+         bool dimmed = (level <= DISPLAY_DIM_LEVEL);
+         setDisplayBacklight(level, dimmed);
+      }
+
+      DeviceServerClient::respond(("backlight=" + formatBacklightStatus()).c_str());
+      return;
+   }
+
+   DeviceServerClient::respond((std::string("Unknown command: ") + command).c_str());
+}
+
+///
+/// <summary>
 /// Polls capacitive touch input and sensor plug/unplug state to dim the backlight after
 /// inactivity, wake to active brightness on touch or plug/unplug activity, swap between
 /// Watts and Amps on the main view, and open/close the gear settings view to edit channel
@@ -2537,8 +2685,7 @@ void handleTouch()
       displayDimTimer.reset();
       if (displayDimmed)
       {
-         sketch.arduino.displayLevel(DISPLAY_ON_LEVEL);
-         displayDimmed = false;
+         setDisplayBacklight(DISPLAY_ON_LEVEL, false);
       }
    }
 
@@ -2577,16 +2724,14 @@ void handleTouch()
 
       if (!displayDimmed && displayDimTimer.ready())
       {
-         sketch.arduino.displayLevel(DISPLAY_DIM_LEVEL);
-         displayDimmed = true;
+         setDisplayBacklight(DISPLAY_DIM_LEVEL, true);
       }
       return;
    }
 
    if (displayDimmed)
    {
-      sketch.arduino.displayLevel(DISPLAY_ON_LEVEL);
-      displayDimmed = false;
+      setDisplayBacklight(DISPLAY_ON_LEVEL, false);
       return;
    }
 
@@ -2795,12 +2940,13 @@ void setup()
    });
    sketch.onExtraConfig(getExtraConfigText, trySetExtraConfig, startInteractiveChannelPrompts);
    sketch.onReadings(
-      []() { return powerSensor.formatReadings(); },
-      "Reports real power (W), RMS current (A), power factor, and AC line voltage (V)");
+      []() { return "backlight=" + formatBacklightStatus() + "\n" + powerSensor.formatReadings(); },
+      "Reports real power (W), RMS current (A), power factor, AC line voltage (V), and backlight state");
+   sketch.setCommandHandler(onSketchCommand, SKETCH_COMMANDS.data(), SKETCH_COMMANDS.size());
    sketch.arduino.setRotation(DisplayRotation::PORTRAIT_FLIP);
 
    sketch.begin();
-   sketch.arduino.displayLevel(DISPLAY_ON_LEVEL);
+   setDisplayBacklight(DISPLAY_ON_LEVEL, false);
    sketch.completeInitialization();
 
    // Draw static heading and footer after completeInitialization() clears the startup screen
