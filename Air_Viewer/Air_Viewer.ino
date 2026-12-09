@@ -1,10 +1,11 @@
 //
 // Air Viewer
 //
-// Subscribes to the air quality telemetry topics published by Air_Monitor_Display
-// (item/site/location for PM1.0, PM2.5, PM10, CO2, VOC and NOx) and displays each as a
-// vertical bar graph, with per-tier colored bands, a white value marker line/diamond,
-// the quality score (0.0-5.0) above each bar, and the metric label below.
+// Subscribes via structured metadata filters to the air quality telemetry topics
+// published by Air_Monitor_Display (group=AirQuality for PM1, PM2.5, PM10, CO2, VOC,
+// and NOx at the selected site/location) and displays each as a vertical bar graph, with
+// per-tier colored bands, a white value marker line/diamond, the quality score (0.0-5.0)
+// above each bar, and the metric label below.
 //
 // The layout is computed at runtime from the display's dimensions, so the sketch runs on
 // any display size, e.g. the Hosyond ESP32-S3 4" 480x320 display (Viewer board, the
@@ -33,7 +34,14 @@ constexpr auto SKETCH_NAME = "Air_Viewer";
 constexpr auto PREFERENCES_NAMESPACE = "AirViewer";
 
 constexpr uint8_t NUM_BARS = 6;
-constexpr const char* TOPIC_ITEMS[NUM_BARS] = { "PM1.0", "PM2.5", "PM10", "CO2", "VOC", "NOx" };
+constexpr const char* TOPIC_QUANTITIES[NUM_BARS] = {
+   TelemetryQuantities::PM1,
+   TelemetryQuantities::PM25,
+   TelemetryQuantities::PM10,
+   TelemetryQuantities::CO2,
+   TelemetryQuantities::VOC,
+   TelemetryQuantities::NOX,
+};
 
 // Site choices offered when selecting which air monitor location to display; location
 // is entered as free text. Edit to match your publishers.
@@ -72,9 +80,7 @@ SketchConfig SKETCH_CONFIG = {
    .enableOTA = true,
 };
 
-TelemetryConfig TELEMETRY_CONFIG = {
-   .topic = "unresolved",
-};
+TelemetryConfig TELEMETRY_CONFIG = {};
 
 ViewerSketch sketch(SKETCH_CONFIG, TELEMETRY_CONFIG, SITE_OPTIONS);
 Timer displayTimer(DISPLAY_UPDATE_MS);
@@ -90,14 +96,12 @@ Rect16 barRects[NUM_BARS] = {};
 uint16_t barCenters[NUM_BARS] = {};
 uint16_t valueY = 0;
 uint16_t labelY = 0;
-bool topicsSet = false;
 std::string telemetryTopics[NUM_BARS];
 DisplayValue* valueFields[NUM_BARS] = {};
 
 ///
 /// <summary>
-/// Handles telemetry lifecycle events: subscribes to all of the air topics on the
-/// connection once started, and resets per-bar tracking state on every (re)connect.
+/// Handles telemetry lifecycle events: resets per-bar tracking state on every (re)connect.
 /// </summary>
 ///
 class AirTelemetryHandler : public TelemetryViewerEventHandler
@@ -114,19 +118,8 @@ public:
          drawnValues[i] = -1;
          lastMarkerY[i] = UINT16_MAX;
       }
-
-      if (!topicsSet)
-      {
-         topicsSet = true;
-         std::vector<std::string> topics;
-         for (uint8_t i = 0; i < NUM_BARS; i++)
-         {
-            topics.push_back(telemetryTopics[i]);
-         }
-         sketch.getClient()->setTopics(topics);
-       }
-    }
- };
+   }
+};
 
 AirTelemetryHandler telemetryHandler(sketch.getStatus());
 
@@ -297,22 +290,36 @@ void setup()
    initLayout();
 
    sketch.resolveSiteLocation();
-   std::string suffix = "/" + sketch.siteLocation();
+   std::vector<TelemetryTopicFilter> filters;
+   filters.reserve(NUM_BARS);
    for (uint8_t i = 0; i < NUM_BARS; i++)
    {
-      telemetryTopics[i] = std::string(TOPIC_ITEMS[i]) + suffix;
+      telemetryTopics[i] = buildTelemetryTopic(sketch.site().c_str(), TelemetryGroups::AIR_QUALITY, sketch.location().c_str(), TOPIC_QUANTITIES[i]);
+      filters.push_back(TelemetryTopicFilter{
+         .site = sketch.site().c_str(),
+         .location = sketch.location().c_str(),
+         .group = TelemetryGroups::AIR_QUALITY,
+         .quantity = TOPIC_QUANTITIES[i],
+      });
    }
 
    sketch.beginConnect();
 
-   sketch.beginTelemetry(telemetryTopics[0].c_str(), &telemetryHandler);
+   sketch.beginTelemetry(filters, &telemetryHandler);
    sketch.getClient()->onSample([](const std::string& topic, double value, int64_t dtMicros)
    {
+      (void)dtMicros;
+
+      const TelemetryTopicMetadata* metadata = sketch.getClient()->getTopicMetadata(topic);
       for (uint8_t i = 0; i < NUM_BARS; i++)
       {
-         if (topic == telemetryTopics[i])
+         bool matched = (metadata != nullptr && !metadata->quantity.empty())
+            ? (strcasecmp(metadata->quantity.c_str(), TOPIC_QUANTITIES[i]) == 0)
+            : (topic == telemetryTopics[i]);
+         if (matched)
          {
-            values[i] = (float)value;
+            values[i] = static_cast<float>(value);
+            break;
          }
       }
    });

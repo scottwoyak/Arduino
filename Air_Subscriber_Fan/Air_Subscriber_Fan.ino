@@ -1,10 +1,11 @@
 //
 // Air Subscriber Fan
 //
-// Subscribes to the AirQuality telemetry topic published by Air_Monitor_Display
-// (AirQuality/site/location, reporting the worst 0-5 air quality tier across all sensors)
-// and drives a fan control pin (GPIO 5, active HIGH) whenever the tier drops outside of the
-// green (Good, tier 0) air quality tier.
+// Subscribes via a structured metadata filter (group=AirQuality, quantity=AQI for the
+// selected site/location) to the air quality score published by Air_Monitor_Display
+// (reporting the worst 0-5 air quality tier across all sensors) and drives a fan control
+// pin (GPIO 5, active HIGH) whenever the tier drops outside of the green (Good, tier 0)
+// air quality tier.
 //
 // Behavior:
 // - Prompts for the target location on first boot (or when buttonA is held at startup)
@@ -23,6 +24,7 @@
 #include <iomanip>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include "ArduinoBoard.h"
 
@@ -40,7 +42,6 @@
 const auto VERSION = MakeVersion("1.3");
 constexpr auto SKETCH_NAME = "Air_Subscriber_Fan";
 constexpr auto PREFERENCES_NAMESPACE = "AirSubFan";
-constexpr auto AIR_QUALITY_TOPIC_PREFIX = "AirQuality";
 
 constexpr uint8_t FAN_PIN = 5;
 constexpr uint8_t FAN_OFF_DELAY_M = 0;
@@ -60,15 +61,12 @@ SketchConfig SKETCH_CONFIG = {
 	.enableOTA = true,
 };
 
-TelemetryConfig TELEMETRY_CONFIG = {
-	.topic = "unresolved",
-};
+TelemetryConfig TELEMETRY_CONFIG = {};
 
 ViewerSketch sketch(SKETCH_CONFIG, TELEMETRY_CONFIG, SITE_OPTIONS);
 TimerSecs fanTimer(0.0f);
 Stopwatch fanOnStopwatch(false, StopwatchPrecision::Millis);
 
-std::string airQualityTopic;
 int8_t currentTier = -1;
 float currentScore = NAN;
 float triggerOn = DEFAULT_TRIGGER_ON;
@@ -366,11 +364,18 @@ void setup()
 	sketch.beginBanner();
 
 	sketch.resolveSiteLocation();
-	airQualityTopic = std::string(AIR_QUALITY_TOPIC_PREFIX) + "/" + sketch.siteLocation();
+	std::vector<TelemetryTopicFilter> filters = {
+		TelemetryTopicFilter{
+			.site = sketch.site().c_str(),
+			.location = sketch.location().c_str(),
+			.group = TelemetryGroups::AIR_QUALITY,
+			.quantity = TelemetryQuantities::AQI,
+		},
+	};
 
 	sketch.beginConnect();
 
-	sketch.beginTelemetry(airQualityTopic.c_str());
+	sketch.beginTelemetry(filters);
 	sketch.getClient()->onSample([](const std::string& topic, double value, int64_t dtMicros)
 	{
 		(void)topic;

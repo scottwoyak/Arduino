@@ -17,10 +17,10 @@
 //
 // Outputs:
 // - Display: table of the current PM1.0, PM2.5, and PM10 concentrations (ug/m3).
-// - Telemetry: topics are item/site/location, published as PM1.0, PM2.5, PM10, CO2, VOC,
-//   NOx, and AirQuality (worst 0-5 tier across all active readings, e.g. "AirQuality/site/location").
-//   Each metric also has a unitless 0-5 score topic with a Quality suffix, e.g.
-//   "PM2.5Quality/site/location"; raw topics remain unchanged.
+// - Telemetry: canonical structured topics "<Site>/AirQuality/<Location>/<Quantity>" for
+//   PM1, PM2.5, PM10, CO2, VOC, NOx, and AQI (worst 0-5 score across active sensors),
+//   plus unitless 0-5 per-metric score topics (PM1Quality, PM2.5Quality, PM10Quality,
+//   CO2Quality, VOCQuality, NOxQuality). Device hello declares site, location, and group.
 //
 // Wiring:
 // - PMS5003 TX -> board RX pin, PMS5003 RX -> board TX pin, 5V and GND.
@@ -62,15 +62,14 @@
 // compiled VERSION without manually editing each sketch.
 const auto VERSION = MakeVersion("1.1");
 constexpr auto SKETCH_NAME = "Air_Monitor_Display";
-constexpr auto PM1_TOPIC_PREFIX = "PM1.0";
-constexpr auto PM25_TOPIC_PREFIX = "PM2.5";
-constexpr auto PM10_TOPIC_PREFIX = "PM10";
-constexpr auto CO2_TOPIC_PREFIX = "CO2";
-constexpr auto VOC_TOPIC_PREFIX = "VOC";
-constexpr auto NOX_TOPIC_PREFIX = "NOx";
-constexpr auto AIR_QUALITY_TOPIC_PREFIX = "AirQuality";
+constexpr auto PM1_QUALITY_QUANTITY = "PM1Quality";
+constexpr auto PM25_QUALITY_QUANTITY = "PM2.5Quality";
+constexpr auto PM10_QUALITY_QUANTITY = "PM10Quality";
+constexpr auto CO2_QUALITY_QUANTITY = "CO2Quality";
+constexpr auto VOC_QUALITY_QUANTITY = "VOCQuality";
+constexpr auto NOX_QUALITY_QUANTITY = "NOxQuality";
 constexpr uint16_t SGP41_CONDITIONING_S = 10;
-constexpr size_t MAX_TOPIC_LENGTH = 64;
+constexpr size_t MAX_TOPIC_LENGTH = 128;
 constexpr uint8_t TELEMETRY_DECIMAL_PLACES = 1;
 constexpr uint8_t AIR_QUALITY_DECIMAL_PLACES = 3;
 constexpr uint8_t TEXT_SIZE_SMALL = DEFAULT_FOOTER_SIZE;
@@ -119,52 +118,46 @@ extern PublisherSketch sketch;
 
 ///
 /// <summary>
-/// Builds the telemetry topics as "item/site/location".
+/// Builds canonical structured telemetry topics ("Site/AirQuality/Location/Quantity")
+/// and registers each topic with explicit structured metadata.
 /// </summary>
-/// <param name="site">The resolved InfluxDB site.</param>
+/// <param name="site">The resolved InfluxDB site and location.</param>
 ///
 void onSiteResolved(const InfluxContext& site)
 {
-   std::string suffix;
-   if (site.site != nullptr && site.site[0] != '\0')
-   {
-      suffix += std::string("/") + site.site;
-   }
-   if (site.location != nullptr && site.location[0] != '\0')
-   {
-      suffix += std::string("/") + site.location;
-   }
-   strlcpy(pm1Topic, (std::string(PM1_TOPIC_PREFIX) + suffix).c_str(), sizeof(pm1Topic));
-   strlcpy(pm25Topic, (std::string(PM25_TOPIC_PREFIX) + suffix).c_str(), sizeof(pm25Topic));
-   strlcpy(pm10Topic, (std::string(PM10_TOPIC_PREFIX) + suffix).c_str(), sizeof(pm10Topic));
-   strlcpy(co2Topic, (std::string(CO2_TOPIC_PREFIX) + suffix).c_str(), sizeof(co2Topic));
-   strlcpy(vocTopic, (std::string(VOC_TOPIC_PREFIX) + suffix).c_str(), sizeof(vocTopic));
-   strlcpy(noxTopic, (std::string(NOX_TOPIC_PREFIX) + suffix).c_str(), sizeof(noxTopic));
-   strlcpy(airQualityTopic, (std::string(AIR_QUALITY_TOPIC_PREFIX) + suffix).c_str(), sizeof(airQualityTopic));
-   strlcpy(pm1QualityTopic, (std::string(PM1_TOPIC_PREFIX) + "Quality" + suffix).c_str(), sizeof(pm1QualityTopic));
-   strlcpy(pm25QualityTopic, (std::string(PM25_TOPIC_PREFIX) + "Quality" + suffix).c_str(), sizeof(pm25QualityTopic));
-   strlcpy(pm10QualityTopic, (std::string(PM10_TOPIC_PREFIX) + "Quality" + suffix).c_str(), sizeof(pm10QualityTopic));
-   strlcpy(co2QualityTopic, (std::string(CO2_TOPIC_PREFIX) + "Quality" + suffix).c_str(), sizeof(co2QualityTopic));
-   strlcpy(vocQualityTopic, (std::string(VOC_TOPIC_PREFIX) + "Quality" + suffix).c_str(), sizeof(vocQualityTopic));
-   strlcpy(noxQualityTopic, (std::string(NOX_TOPIC_PREFIX) + "Quality" + suffix).c_str(), sizeof(noxQualityTopic));
+   strlcpy(pm1Topic, buildTelemetryTopic(site.site, TelemetryGroups::AIR_QUALITY, site.location, TelemetryQuantities::PM1).c_str(), sizeof(pm1Topic));
+   strlcpy(pm25Topic, buildTelemetryTopic(site.site, TelemetryGroups::AIR_QUALITY, site.location, TelemetryQuantities::PM25).c_str(), sizeof(pm25Topic));
+   strlcpy(pm10Topic, buildTelemetryTopic(site.site, TelemetryGroups::AIR_QUALITY, site.location, TelemetryQuantities::PM10).c_str(), sizeof(pm10Topic));
+   strlcpy(co2Topic, buildTelemetryTopic(site.site, TelemetryGroups::AIR_QUALITY, site.location, TelemetryQuantities::CO2).c_str(), sizeof(co2Topic));
+   strlcpy(vocTopic, buildTelemetryTopic(site.site, TelemetryGroups::AIR_QUALITY, site.location, TelemetryQuantities::VOC).c_str(), sizeof(vocTopic));
+   strlcpy(noxTopic, buildTelemetryTopic(site.site, TelemetryGroups::AIR_QUALITY, site.location, TelemetryQuantities::NOX).c_str(), sizeof(noxTopic));
+   strlcpy(airQualityTopic, buildTelemetryTopic(site.site, TelemetryGroups::AIR_QUALITY, site.location, TelemetryQuantities::AQI).c_str(), sizeof(airQualityTopic));
+   strlcpy(pm1QualityTopic, buildTelemetryTopic(site.site, TelemetryGroups::AIR_QUALITY, site.location, PM1_QUALITY_QUANTITY).c_str(), sizeof(pm1QualityTopic));
+   strlcpy(pm25QualityTopic, buildTelemetryTopic(site.site, TelemetryGroups::AIR_QUALITY, site.location, PM25_QUALITY_QUANTITY).c_str(), sizeof(pm25QualityTopic));
+   strlcpy(pm10QualityTopic, buildTelemetryTopic(site.site, TelemetryGroups::AIR_QUALITY, site.location, PM10_QUALITY_QUANTITY).c_str(), sizeof(pm10QualityTopic));
+   strlcpy(co2QualityTopic, buildTelemetryTopic(site.site, TelemetryGroups::AIR_QUALITY, site.location, CO2_QUALITY_QUANTITY).c_str(), sizeof(co2QualityTopic));
+   strlcpy(vocQualityTopic, buildTelemetryTopic(site.site, TelemetryGroups::AIR_QUALITY, site.location, VOC_QUALITY_QUANTITY).c_str(), sizeof(vocQualityTopic));
+   strlcpy(noxQualityTopic, buildTelemetryTopic(site.site, TelemetryGroups::AIR_QUALITY, site.location, NOX_QUALITY_QUANTITY).c_str(), sizeof(noxQualityTopic));
 
-   sketch.createTopic(pm1Topic, TelemetryTopicMetadata{ .unit = TelemetryUnits::MICROGRAMS_PER_CUBIC_METER, .description = "PM1.0 particulate matter concentration", .decimals = TELEMETRY_DECIMAL_PLACES });
-   sketch.createTopic(pm25Topic, TelemetryTopicMetadata{ .unit = TelemetryUnits::MICROGRAMS_PER_CUBIC_METER, .description = "PM2.5 particulate matter concentration", .decimals = TELEMETRY_DECIMAL_PLACES });
-   sketch.createTopic(pm10Topic, TelemetryTopicMetadata{ .unit = TelemetryUnits::MICROGRAMS_PER_CUBIC_METER, .description = "PM10 particulate matter concentration", .decimals = TELEMETRY_DECIMAL_PLACES });
-   sketch.createTopic(co2Topic, TelemetryTopicMetadata{ .unit = TelemetryUnits::PARTS_PER_MILLION, .description = "Carbon dioxide concentration", .decimals = 0 });
-   sketch.createTopic(vocTopic, TelemetryTopicMetadata{ .description = "Volatile organic compounds index", .decimals = 0 });
-   sketch.createTopic(noxTopic, TelemetryTopicMetadata{ .description = "Nitrogen oxides index", .decimals = TELEMETRY_DECIMAL_PLACES });
-   sketch.createTopic(airQualityTopic, TelemetryTopicMetadata{ .description = "Worst air quality score across active sensors", .decimals = AIR_QUALITY_DECIMAL_PLACES });
-   sketch.createTopic(pm1QualityTopic, TelemetryTopicMetadata{ .description = "PM1.0 air quality score (0-5; higher is worse)", .decimals = AIR_QUALITY_DECIMAL_PLACES });
-   sketch.createTopic(pm25QualityTopic, TelemetryTopicMetadata{ .description = "PM2.5 air quality score (0-5; higher is worse)", .decimals = AIR_QUALITY_DECIMAL_PLACES });
-   sketch.createTopic(pm10QualityTopic, TelemetryTopicMetadata{ .description = "PM10 air quality score (0-5; higher is worse)", .decimals = AIR_QUALITY_DECIMAL_PLACES });
-   sketch.createTopic(co2QualityTopic, TelemetryTopicMetadata{ .description = "CO2 air quality score (0-5; higher is worse)", .decimals = AIR_QUALITY_DECIMAL_PLACES });
-   sketch.createTopic(vocQualityTopic, TelemetryTopicMetadata{ .description = "VOC air quality score (0-5; higher is worse)", .decimals = AIR_QUALITY_DECIMAL_PLACES });
-   sketch.createTopic(noxQualityTopic, TelemetryTopicMetadata{ .description = "NOx air quality score (0-5; higher is worse)", .decimals = AIR_QUALITY_DECIMAL_PLACES });
+   sketch.createTopic(pm1Topic, TelemetryTopicMetadata{ .quantity = TelemetryQuantities::PM1, .unit = TelemetryUnits::MICROGRAMS_PER_CUBIC_METER, .description = "PM1.0 particulate matter concentration", .decimals = TELEMETRY_DECIMAL_PLACES });
+   sketch.createTopic(pm25Topic, TelemetryTopicMetadata{ .quantity = TelemetryQuantities::PM25, .unit = TelemetryUnits::MICROGRAMS_PER_CUBIC_METER, .description = "PM2.5 particulate matter concentration", .decimals = TELEMETRY_DECIMAL_PLACES });
+   sketch.createTopic(pm10Topic, TelemetryTopicMetadata{ .quantity = TelemetryQuantities::PM10, .unit = TelemetryUnits::MICROGRAMS_PER_CUBIC_METER, .description = "PM10 particulate matter concentration", .decimals = TELEMETRY_DECIMAL_PLACES });
+   sketch.createTopic(co2Topic, TelemetryTopicMetadata{ .quantity = TelemetryQuantities::CO2, .unit = TelemetryUnits::PARTS_PER_MILLION, .description = "Carbon dioxide concentration", .decimals = 0 });
+   sketch.createTopic(vocTopic, TelemetryTopicMetadata{ .quantity = TelemetryQuantities::VOC, .description = "Volatile organic compounds index", .decimals = 0 });
+   sketch.createTopic(noxTopic, TelemetryTopicMetadata{ .quantity = TelemetryQuantities::NOX, .description = "Nitrogen oxides index", .decimals = TELEMETRY_DECIMAL_PLACES });
+   sketch.createTopic(airQualityTopic, TelemetryTopicMetadata{ .quantity = TelemetryQuantities::AQI, .description = "Worst air quality score across active sensors", .decimals = AIR_QUALITY_DECIMAL_PLACES });
+   sketch.createTopic(pm1QualityTopic, TelemetryTopicMetadata{ .quantity = PM1_QUALITY_QUANTITY, .description = "PM1.0 air quality score (0-5; higher is worse)", .decimals = AIR_QUALITY_DECIMAL_PLACES });
+   sketch.createTopic(pm25QualityTopic, TelemetryTopicMetadata{ .quantity = PM25_QUALITY_QUANTITY, .description = "PM2.5 air quality score (0-5; higher is worse)", .decimals = AIR_QUALITY_DECIMAL_PLACES });
+   sketch.createTopic(pm10QualityTopic, TelemetryTopicMetadata{ .quantity = PM10_QUALITY_QUANTITY, .description = "PM10 air quality score (0-5; higher is worse)", .decimals = AIR_QUALITY_DECIMAL_PLACES });
+   sketch.createTopic(co2QualityTopic, TelemetryTopicMetadata{ .quantity = CO2_QUALITY_QUANTITY, .description = "CO2 air quality score (0-5; higher is worse)", .decimals = AIR_QUALITY_DECIMAL_PLACES });
+   sketch.createTopic(vocQualityTopic, TelemetryTopicMetadata{ .quantity = VOC_QUALITY_QUANTITY, .description = "VOC air quality score (0-5; higher is worse)", .decimals = AIR_QUALITY_DECIMAL_PLACES });
+   sketch.createTopic(noxQualityTopic, TelemetryTopicMetadata{ .quantity = NOX_QUALITY_QUANTITY, .description = "NOx air quality score (0-5; higher is worse)", .decimals = AIR_QUALITY_DECIMAL_PLACES });
 }
 
 TelemetryConfig TELEMETRY_CONFIG = {
    .topic = pm25Topic,
+   .group = TelemetryGroups::AIR_QUALITY,
+   .quantity = TelemetryQuantities::PM25,
    .decimals = TELEMETRY_DECIMAL_PLACES,
    .unit = TelemetryUnits::MICROGRAMS_PER_CUBIC_METER,
    .description = "PM2.5 particulate matter concentration",
