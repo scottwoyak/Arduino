@@ -10,6 +10,7 @@ internal sealed class MainForm : Form
 
     private readonly string _repoRoot;
     private readonly HubClient _hub;
+    private readonly RuntimeUpdateMonitor _runtimeMonitor;
     private readonly FirmwareScanner _scanner;
     private readonly FirmwareBuilder _builder;
     private readonly FileSystemWatcher _watcher;
@@ -38,13 +39,19 @@ internal sealed class MainForm : Form
     private CancellationTokenSource? _buildCts;
     private bool _rescanRequested;
     private bool _exiting;
+    private bool _startHidden;
+    private bool _initialRefreshStarted;
+    private bool _restartPending;
+    private bool _restarting;
     private int _sortColumn = -1;
     private bool _sortAscending = true;
 
-    public MainForm(string repoRoot, HubClient hub)
+    public MainForm(string repoRoot, HubClient hub, RuntimeUpdateMonitor runtimeMonitor, bool startHidden = false)
     {
         _repoRoot = repoRoot;
         _hub = hub;
+        _runtimeMonitor = runtimeMonitor;
+        _startHidden = startHidden;
         _scanner = new FirmwareScanner(repoRoot);
         _builder = new FirmwareBuilder(repoRoot);
         _readyFont = new Font(_list.Font, FontStyle.Bold);
@@ -148,7 +155,9 @@ internal sealed class MainForm : Form
         _vmBuildsWatcher.Renamed += (_, e) => OnPathChanged(e.FullPath);
         _vmBuildsWatcher.EnableRaisingEvents = true;
 
-        Shown += async (_, _) => await RefreshAsync();
+        _runtimeMonitor.UpdateAvailable += OnRuntimeUpdateAvailable;
+
+        Shown += async (_, _) => await StartInitialRefreshAsync();
         Log($"Watching {repoRoot}; server {hub.Server}");
     }
 
@@ -248,6 +257,24 @@ internal sealed class MainForm : Form
         }
     }
 
+    protected override void SetVisibleCore(bool value)
+    {
+        if (_startHidden && value)
+        {
+            _startHidden = false;
+            if (!IsHandleCreated)
+            {
+                CreateHandle();
+            }
+
+            base.SetVisibleCore(false);
+            BeginInvoke(async () => await StartInitialRefreshAsync());
+            return;
+        }
+
+        base.SetVisibleCore(value);
+    }
+
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         SaveBounds();
@@ -259,6 +286,7 @@ internal sealed class MainForm : Form
             return;
         }
 
+        _runtimeMonitor.UpdateAvailable -= OnRuntimeUpdateAvailable;
         _watcher.Dispose();
         _vmBuildsWatcher?.Dispose();
         _buildCts?.Cancel();
@@ -266,6 +294,86 @@ internal sealed class MainForm : Form
         _tray.Visible = false;
         _tray.Dispose();
         base.OnFormClosing(e);
+    }
+
+    private Task StartInitialRefreshAsync()
+    {
+        if (_initialRefreshStarted)
+        {
+            return Task.CompletedTask;
+        }
+
+        _initialRefreshStarted = true;
+        return RefreshAsync();
+    }
+
+    private void OnRuntimeUpdateAvailable()
+    {
+        if (!IsHandleCreated || IsDisposed)
+        {
+            return;
+        }
+
+        try
+        {
+            BeginInvoke(() =>
+            {
+                if (_exiting || _restarting || IsDisposed)
+                {
+                    return;
+                }
+
+                if (_busy)
+                {
+                    _restartPending = true;
+                    Log("Detected .NET runtime update; will restart when idle.");
+                    return;
+                }
+
+                RestartForRuntimeUpdate("Detected .NET runtime update; restarting...");
+            });
+        }
+        catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException)
+        {
+            // Ignore races during form shutdown.
+        }
+    }
+
+    /// <summary>
+    /// Saves state, launches a fresh instance against the updated .NET runtime, and closes this process.
+    /// </summary>
+    public void RestartForRuntimeUpdate(string reason)
+    {
+        if (_restarting || _exiting || IsDisposed)
+        {
+            return;
+        }
+
+        _restarting = true;
+        _restartPending = false;
+        Log(reason);
+        SaveBounds();
+
+        if (_runtimeMonitor.TryRestart(startHidden: !Visible))
+        {
+            _exiting = true;
+            Close();
+            return;
+        }
+
+        _restarting = false;
+        Log("Could not restart automatically; please close and reopen Little Bear Publisher.");
+    }
+
+    private bool TryCompletePendingRestart()
+    {
+        if (!_restartPending || _busy || _restarting || _exiting || IsDisposed)
+        {
+            return false;
+        }
+
+        RestartForRuntimeUpdate("Restarting to apply .NET runtime update...");
+        return true;
     }
 
     private static Icon LoadAppIcon()
@@ -373,6 +481,11 @@ internal sealed class MainForm : Form
         {
             _busy = false;
             UpdateButtons();
+        }
+
+        if (TryCompletePendingRestart())
+        {
+            return;
         }
 
         if (_autoUploadCheckBox.Checked && newlyReady.Count > 0)
@@ -647,6 +760,11 @@ internal sealed class MainForm : Form
             UpdateButtons();
         }
 
+        if (TryCompletePendingRestart())
+        {
+            return;
+        }
+
         await RefreshAsync();
     }
 
@@ -729,6 +847,14 @@ internal sealed class MainForm : Form
                 SetRowStatus(item, "Build halted");
                 Log($"HALTED {item.Firmware} after {(int)sw.Elapsed.TotalSeconds}s");
             }
+            catch (FileNotFoundException ex) when (_runtimeMonitor.IsRuntimeAssemblyMissing(ex) && _runtimeMonitor.CanRestartForRecovery())
+            {
+                timer.Stop();
+                SetRowStatus(item, "Runtime updated; restarting...");
+                Log("Detected missing .NET runtime assembly; restarting...");
+                _restartPending = true;
+                _buildCts?.Cancel();
+            }
         }
         finally
         {
@@ -770,6 +896,12 @@ internal sealed class MainForm : Form
         finally
         {
             _busy = false;
+            UpdateButtons();
+        }
+
+        if (TryCompletePendingRestart())
+        {
+            return;
         }
 
         await RefreshAsync();
@@ -806,6 +938,12 @@ internal sealed class MainForm : Form
         finally
         {
             _busy = false;
+            UpdateButtons();
+        }
+
+        if (TryCompletePendingRestart())
+        {
+            return;
         }
 
         await RefreshAsync();
