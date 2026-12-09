@@ -3,7 +3,7 @@
 //
 // Subscribes to live wave-height telemetry over a WebSocket connection and renders a
 // smoothed rolling bar chart on the display. The telemetry topic
-// (Lake/Water/Dock/Ultrasonic/WaterLevel or Lake/Water/Dock/Pressure/WaterLevel,
+// (Lake/Environment/Dock/Ultrasonic/WaterLevel or Lake/Environment/Dock/Pressure/WaterLevel,
 // matching Wave_Publisher's sensor-selected topics) is prompted for at startup and
 // remembered, and subscribed via structured metadata filter.
 //
@@ -32,10 +32,12 @@
 
 constexpr auto ITEM_ULTRASONIC = "Ultrasonic";
 constexpr auto ITEM_PRESSURE = "Pressure";
-constexpr auto TOPIC_ULTRASONIC = "Lake/Water/Dock/Ultrasonic/WaterLevel";
-constexpr auto TOPIC_PRESSURE = "Lake/Water/Dock/Pressure/WaterLevel";
+constexpr auto TOPIC_ULTRASONIC = "Lake/Environment/Dock/Ultrasonic/WaterLevel";
+constexpr auto TOPIC_PRESSURE = "Lake/Environment/Dock/Pressure/WaterLevel";
 constexpr auto LEGACY_TOPIC_ULTRASONIC = "Waves/Ultrasonic";
 constexpr auto LEGACY_TOPIC_PRESSURE = "Waves/Pressure";
+constexpr auto LEGACY_WATER_TOPIC_ULTRASONIC = "Lake/Water/Dock/Ultrasonic/WaterLevel";
+constexpr auto LEGACY_WATER_TOPIC_PRESSURE = "Lake/Water/Dock/Pressure/WaterLevel";
 
 constexpr const char* TELEMETRY_TOPICS[] = { TOPIC_ULTRASONIC, TOPIC_PRESSURE };
 constexpr auto PREFERENCES_NAMESPACE = "WaveViewer";
@@ -252,11 +254,11 @@ static void migrateLegacyTopic()
    }
 
    const char* migratedTopic = nullptr;
-   if (savedTopic == LEGACY_TOPIC_ULTRASONIC)
+   if (savedTopic == LEGACY_TOPIC_ULTRASONIC || savedTopic == LEGACY_WATER_TOPIC_ULTRASONIC)
    {
       migratedTopic = TOPIC_ULTRASONIC;
    }
-   else if (savedTopic == LEGACY_TOPIC_PRESSURE)
+   else if (savedTopic == LEGACY_TOPIC_PRESSURE || savedTopic == LEGACY_WATER_TOPIC_PRESSURE)
    {
       migratedTopic = TOPIC_PRESSURE;
    }
@@ -287,7 +289,7 @@ void setup()
       .site = "Lake",
       .location = "Dock",
       .item = selectedItem,
-      .group = TelemetryGroups::WATER,
+      .group = TelemetryGroups::ENVIRONMENT,
       .quantity = TelemetryQuantities::WATER_LEVEL,
    }, &telemetryHandler);
    sketch.getClient()->onSample([](double, int64_t dtMicros)

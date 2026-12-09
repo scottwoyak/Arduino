@@ -13,14 +13,11 @@
 namespace TelemetryGroups
 {
    inline constexpr const char* POWER = "Power";
-   inline constexpr const char* CLIMATE = "Climate";
    inline constexpr const char* AIR_QUALITY = "AirQuality";
    inline constexpr const char* HVAC = "HVAC";
    inline constexpr const char* ENVIRONMENT = "Environment";
    inline constexpr const char* PRESENCE = "Presence";
    inline constexpr const char* GATE = "Gate";
-   inline constexpr const char* WEATHER = "Weather";
-   inline constexpr const char* WATER = "Water";
    inline constexpr const char* SYSTEM = "System";
 }
 

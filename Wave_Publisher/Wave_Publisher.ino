@@ -20,8 +20,8 @@
 // - Checks for a firmware update periodically.
 //
 // The telemetry topic selection (WAVE_TELEMETRY_TOPICS) doubles as the sensor type
-// selection: Lake/Water/Dock/Ultrasonic/WaterLevel uses the ultrasonic sensor,
-// Lake/Water/Dock/Pressure/WaterLevel uses the MS5837 pressure sensor. The InfluxDB
+// selection: Lake/Environment/Dock/Ultrasonic/WaterLevel uses the ultrasonic sensor,
+// Lake/Environment/Dock/Pressure/WaterLevel uses the MS5837 pressure sensor. The InfluxDB
 // site/location is chosen from INFLUX_PROMPTS.
 // See PublisherSketch.h for the shared init/loop sequence, site selection, and InfluxDB
 // behavior.
@@ -80,10 +80,12 @@ constexpr InfluxContext INFLUX_PROMPTS[] = {
 // is used (see the sensor init lambda in setup()).
 constexpr auto ITEM_ULTRASONIC = "Ultrasonic";
 constexpr auto ITEM_PRESSURE = "Pressure";
-constexpr auto TOPIC_ULTRASONIC = "Lake/Water/Dock/Ultrasonic/WaterLevel";
-constexpr auto TOPIC_PRESSURE = "Lake/Water/Dock/Pressure/WaterLevel";
+constexpr auto TOPIC_ULTRASONIC = "Lake/Environment/Dock/Ultrasonic/WaterLevel";
+constexpr auto TOPIC_PRESSURE = "Lake/Environment/Dock/Pressure/WaterLevel";
 constexpr auto LEGACY_TOPIC_ULTRASONIC = "Waves/Ultrasonic";
 constexpr auto LEGACY_TOPIC_PRESSURE = "Waves/Pressure";
+constexpr auto LEGACY_WATER_TOPIC_ULTRASONIC = "Lake/Water/Dock/Ultrasonic/WaterLevel";
+constexpr auto LEGACY_WATER_TOPIC_PRESSURE = "Lake/Water/Dock/Pressure/WaterLevel";
 
 constexpr const char* WAVE_TELEMETRY_TOPICS[] = {
    TOPIC_ULTRASONIC,
@@ -117,7 +119,7 @@ InfluxConfig INFLUX_CONFIG = {
 
 TelemetryConfig TELEMETRY_CONFIG = {
    .prompts = WAVE_TELEMETRY_TOPICS,
-   .group = TelemetryGroups::WATER,
+   .group = TelemetryGroups::ENVIRONMENT,
    .quantity = TelemetryQuantities::WATER_LEVEL,
    .decimals = 1,
    .unit = TelemetryUnits::CENTIMETERS,
@@ -185,11 +187,11 @@ static void migrateLegacyTopic()
    }
 
    const char* migratedTopic = nullptr;
-   if (savedTopic == LEGACY_TOPIC_ULTRASONIC)
+   if (savedTopic == LEGACY_TOPIC_ULTRASONIC || savedTopic == LEGACY_WATER_TOPIC_ULTRASONIC)
    {
       migratedTopic = TOPIC_ULTRASONIC;
    }
-   else if (savedTopic == LEGACY_TOPIC_PRESSURE)
+   else if (savedTopic == LEGACY_TOPIC_PRESSURE || savedTopic == LEGACY_WATER_TOPIC_PRESSURE)
    {
       migratedTopic = TOPIC_PRESSURE;
    }

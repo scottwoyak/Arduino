@@ -33,7 +33,7 @@
 //
 // Outputs:
 // - Telemetry: publishes the time-averaged temperature to
-//   <Site>/Climate/<Location>/Temperature with structured taxonomy metadata,
+//   <Site>/Environment/<Location>/Temperature with structured taxonomy metadata,
 //   using the site and location resolved during startup.
 // - Serial: sensor type printed during initialization; the resolved (or
 //   prompted-for) bucket/site/location printed during startup.

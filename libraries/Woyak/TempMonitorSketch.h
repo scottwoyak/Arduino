@@ -122,7 +122,7 @@ private:
       TelemetryConfig telemetryConfig = {
          .site = resolvedSite.site,
          .location = resolvedSite.location,
-         .group = TelemetryGroups::CLIMATE,
+         .group = TelemetryGroups::ENVIRONMENT,
          .quantity = TelemetryQuantities::TEMPERATURE,
          .decimals = TELEMETRY_DECIMAL_PLACES,
          .unit = TelemetryUnits::FAHRENHEIT,

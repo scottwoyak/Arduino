@@ -309,7 +309,7 @@ void setup()
 
    sketch.beginTelemetry(TelemetryTopicFilter{
       .site = sketch.site().c_str(),
-      .group = TelemetryGroups::WEATHER,
+      .group = TelemetryGroups::ENVIRONMENT,
       .quantity = TelemetryQuantities::WIND_SPEED,
    }, &telemetryHandler);
    delay(1000);

@@ -6,7 +6,7 @@
 // humidity and a point-in-time CPU temperature reading to InfluxDB on a fixed interval.
 //
 // The site/location is chosen from INFLUX_PROMPTS and used for both InfluxDB and the
-// canonical structured telemetry topic ("<Site>/Weather/<Location>/WindSpeed").
+// canonical structured telemetry topic ("<Site>/Environment/<Location>/WindSpeed").
 // See PublisherSketch.h for the shared init/loop sequence, site selection, and InfluxDB
 // behavior.
 //
@@ -65,7 +65,7 @@ InfluxConfig INFLUX_CONFIG = {
 constexpr uint16_t TELEMETRY_PUBLISH_INTERVAL_MS = 1000 / 20;
 
 TelemetryConfig TELEMETRY_CONFIG = {
-   .group = TelemetryGroups::WEATHER,
+   .group = TelemetryGroups::ENVIRONMENT,
    .quantity = TelemetryQuantities::WIND_SPEED,
    .unit = TelemetryUnits::MILES_PER_HOUR,
    .description = "Wind speed",

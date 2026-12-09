@@ -42,7 +42,7 @@ constexpr uint32_t BAUD_RATE = 115200;
 constexpr auto TOPIC_TEST = "Test/System/Bench/Test";
 constexpr auto TOPIC_GATE_LEFT = "Bragg/Gate/Left/Angle";
 constexpr auto TOPIC_GATE_RIGHT = "Bragg/Gate/Right/Angle";
-constexpr auto TOPIC_WIND_BRAGG = "Bragg/Weather/Studio/WindSpeed";
+constexpr auto TOPIC_WIND_BRAGG = "Bragg/Environment/Studio/WindSpeed";
 constexpr std::array<const char*, 4> TOPICS = {
    TOPIC_TEST,
    TOPIC_GATE_LEFT,
