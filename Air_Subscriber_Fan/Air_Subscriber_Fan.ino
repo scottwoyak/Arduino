@@ -364,23 +364,16 @@ void setup()
 	sketch.beginBanner();
 
 	sketch.resolveSiteLocation();
-	std::vector<TelemetryTopicFilter> filters = {
-		TelemetryTopicFilter{
-			.site = sketch.site().c_str(),
-			.location = sketch.location().c_str(),
-			.group = TelemetryGroups::AIR_QUALITY,
-			.quantity = TelemetryQuantities::AQI,
-		},
-	};
-
 	sketch.beginConnect();
 
-	sketch.beginTelemetry(filters);
-	sketch.getClient()->onSample([](const std::string& topic, double value, int64_t dtMicros)
+	sketch.beginTelemetry(TelemetryTopicFilter{
+		.site = sketch.site().c_str(),
+		.location = sketch.location().c_str(),
+		.group = TelemetryGroups::AIR_QUALITY,
+		.quantity = TelemetryQuantities::AQI,
+	});
+	sketch.getClient()->onSample([](double value, int64_t)
 	{
-		(void)topic;
-		(void)dtMicros;
-
 		if (std::isnan(value))
 		{
 			return;

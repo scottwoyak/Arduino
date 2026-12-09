@@ -41,6 +41,22 @@ private:
       },
    };
 
+   /// <summary>Commands registered via _enableConfigCommands() for site-only resolution (resolveSite()).</summary>
+   static constexpr DeviceServerClient::CommandInfo SITE_CONFIG_COMMANDS[] = {
+      { "GetConfig", "Reports the current site", { "gc" }, {}, false, { "Config" } },
+      {
+         "SetConfig",
+         "Persists a new site value (or prompts interactively from the shell if omitted); requires Restart to take effect",
+         { "sc" },
+         {
+            { "key", "Config key (site)", false },
+            { "value", "New value for the key", false },
+         },
+         false,
+         { "Config" },
+      },
+   };
+
    ///
    /// <summary>
    /// Prompts the user (via touch screen when supported, and over Serial) to pick a site
@@ -262,6 +278,126 @@ private:
 
    ///
    /// <summary>
+   /// Asks the user (via touch screen when supported, and over Serial) whether to keep
+   /// the currently loaded saved site or select a new one instead. Call only after
+   /// _loadSavedSite() has populated _siteName. Waits up to PROMPT_TIMEOUT_S seconds
+   /// for a response, defaulting to "keep saved" if none arrives.
+   /// </summary>
+   /// <param name="arduino">The board wrapper, used for touch or display status output.</param>
+   /// <returns>True if the saved site should be kept; false to reconfigure.</returns>
+   ///
+   template <typename TArduino>
+   bool _promptKeepSavedSite(TArduino* arduino)
+   {
+      String options[] = {
+         "Keep saved: " + _siteName,
+         "Select new site",
+      };
+
+      Serial.println("Reconfigure site:");
+      for (size_t i = 0; i < std::size(options); i++)
+      {
+         Serial.print("  ");
+         Serial.print(i + 1);
+         Serial.print(": ");
+         Serial.println(options[i]);
+      }
+
+#ifdef ARDUINO_TOUCH_SUPPORTED
+      if (arduino != nullptr)
+      {
+         std::vector<String> labels = { options[0], options[1] };
+         size_t selection = arduino->promptTouchOption("Reconfigure Site?", labels, 0, PROMPT_TIMEOUT_S * 1000UL);
+         return selection == 0;
+      }
+#else
+      if (arduino != nullptr)
+      {
+         arduino->printDisplayInitLabel("Config... ");
+         arduino->printDisplayInitValue("Waiting for Serial", Color::YELLOW);
+      }
+#endif
+
+      size_t selection = SerialX::readSelectionWithTimeout(std::size(options), 0, PROMPT_TIMEOUT_S * 1000UL);
+
+#ifndef ARDUINO_TOUCH_SUPPORTED
+      if (arduino != nullptr)
+      {
+         arduino->printDisplayInitValue("OK");
+      }
+#endif
+
+      return selection == 0;
+   }
+
+   ///
+   /// <summary>
+   /// Checks whether a site has already been saved to Preferences.
+   /// </summary>
+   /// <param name="preferences">Preferences instance to read.</param>
+   /// <returns>True if a saved site exists; otherwise false.</returns>
+   ///
+   bool _hasSavedSite(Preferences& preferences)
+   {
+      preferences.begin(_preferencesNamespace, true);
+      bool hasSaved = preferences.isKey(SITE_KEY);
+      preferences.end();
+
+      if (!hasSaved && _legacyNamespace != nullptr && strcmp(_legacyNamespace, _preferencesNamespace) != 0)
+      {
+         preferences.begin(_legacyNamespace, true);
+         bool hasLegacy = preferences.isKey(SITE_KEY);
+         String legacySite = hasLegacy ? preferences.getString(SITE_KEY) : "";
+         preferences.end();
+
+         if (hasLegacy)
+         {
+            preferences.begin(_preferencesNamespace, false);
+            preferences.putString(SITE_KEY, legacySite);
+            preferences.end();
+            hasSaved = true;
+         }
+      }
+
+      return hasSaved;
+   }
+
+   ///
+   /// <summary>
+   /// Loads the saved site from Preferences into _siteName.
+   /// </summary>
+   /// <param name="preferences">Preferences instance to read.</param>
+   ///
+   void _loadSavedSite(Preferences& preferences)
+   {
+      preferences.begin(_preferencesNamespace, true);
+      if (_siteOptions.size() == 1)
+      {
+         _siteName = _siteOptions[0];
+      }
+      else
+      {
+         _siteName = preferences.getString(SITE_KEY);
+      }
+      _locationName = "";
+      preferences.end();
+   }
+
+   ///
+   /// <summary>
+   /// Saves _siteName to Preferences.
+   /// </summary>
+   /// <param name="preferences">Preferences instance to write.</param>
+   ///
+   void _saveSite(Preferences& preferences)
+   {
+      preferences.begin(_preferencesNamespace, false);
+      preferences.putString(SITE_KEY, _siteName);
+      preferences.end();
+   }
+
+   ///
+   /// <summary>
    /// Saves _siteName/_locationName to Preferences.
    /// </summary>
    /// <param name="preferences">Preferences instance to write.</param>
@@ -307,6 +443,7 @@ public:
    void resolve(TArduino* arduino, bool forcePrompt)
    {
       Preferences& preferences = arduino->preferences;
+      _skipBaseLocation = false;
       _commandPreferences = &preferences;
       _enableConfigCommands(CONFIG_COMMANDS, std::size(CONFIG_COMMANDS));
 
@@ -327,6 +464,45 @@ public:
       else
       {
          _loadSavedConfig(preferences);
+      }
+   }
+
+   ///
+   /// <summary>
+   /// Resolves only the site (no location): returns the saved site unless none is saved
+   /// yet or forcePrompt is true, in which case the user is prompted (offering to keep
+   /// the saved site first, if one exists) and the result is saved for next time. Also
+   /// registers site-only "GetConfig"/"SetConfig" commands with DeviceServerClient.
+   /// </summary>
+   /// <param name="arduino">The board wrapper, used for Preferences, touch selection, and display status.</param>
+   /// <param name="forcePrompt">If true, always offers to reconfigure even if a saved site exists.</param>
+   ///
+   template <typename TArduino>
+   void resolveSite(TArduino* arduino, bool forcePrompt)
+   {
+      Preferences& preferences = arduino->preferences;
+      _skipBaseLocation = true;
+      _commandPreferences = &preferences;
+      _enableConfigCommands(SITE_CONFIG_COMMANDS, std::size(SITE_CONFIG_COMMANDS));
+
+      bool hasSavedSite = _hasSavedSite(preferences);
+      bool reconfigure = forcePrompt;
+
+      if (reconfigure && hasSavedSite)
+      {
+         _loadSavedSite(preferences);
+         reconfigure = !_promptKeepSavedSite(arduino);
+      }
+
+      if (reconfigure || !hasSavedSite)
+      {
+         _siteName = _siteOptions.size() == 1 ? _siteOptions[0] : _promptForSite(arduino);
+         _locationName = "";
+         _saveSite(preferences);
+      }
+      else
+      {
+         _loadSavedSite(preferences);
       }
    }
 

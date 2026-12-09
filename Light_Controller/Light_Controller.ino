@@ -11,21 +11,21 @@
 // - Turns ON (at brightnessPct PWM duty) when a moving target is reported within
 //   maxDetectDistCm with signal energy >= turnOnMovingEnergy, reducing false triggers
 //   in an empty room. If UART target-state telemetry has not been received (OUT-pin-only
-//   publisher wiring), falls back to LxPresenceOut.
+//   publisher wiring), falls back to PresenceOut.
 // - Stays ON while moving presence within maxDetectDistCm or stationary presence within
-//   maxDetectDistCm with energy >= holdStillEnergy remains active (or while LxPresenceOut
+//   maxDetectDistCm with energy >= holdStillEnergy remains active (or while PresenceOut
 //   is 1 when UART telemetry is not present), resetting the inactivity timer.
 // - Turns OFF after inactivityTimeoutM minutes with no detected presence (or after
 //   telemetry goes stale for TELEMETRY_STALE_TIMEOUT_S seconds plus inactivityTimeoutM).
 //
-// Subscribed telemetry topics (site defaults to Bragg; location is prompted on first boot
-// and saved):
-// - LxMovingDistance/<site>/<location>: Moving target distance (cm)
-// - LxMovingEnergy/<site>/<location>:   Moving target signal energy (%)
-// - LxStillDistance/<site>/<location>:  Stationary target distance (cm)
-// - LxStillEnergy/<site>/<location>:    Stationary target signal energy (%)
-// - LxTargetState/<site>/<location>:    Target presence state (0=none, 1=moving, 2=still, 3=both)
-// - LxPresenceOut/<site>/<location>:    Digital OUT pin presence state (0 or 1)
+// Subscribed telemetry topics (via structured metadata filter on site/location/group=Presence;
+// site defaults to Bragg and location is prompted on first boot and saved):
+// - <Site>/Presence/<Location>/MovingDistance: Moving target distance (cm)
+// - <Site>/Presence/<Location>/MovingEnergy:   Moving target signal energy (%)
+// - <Site>/Presence/<Location>/StillDistance:  Stationary target distance (cm)
+// - <Site>/Presence/<Location>/StillEnergy:    Stationary target signal energy (%)
+// - <Site>/Presence/<Location>/TargetState:    Target presence state (0=none, 1=moving, 2=still, 3=both)
+// - <Site>/Presence/<Location>/PresenceOut:    Digital OUT pin presence state (0 or 1)
 //
 // DeviceServer commands:
 // - GetState (gs):              Reports light state, brightness, mode, remaining timer, and settings.
@@ -51,6 +51,8 @@
 #include <iomanip>
 #include <sstream>
 #include <string>
+#include <strings.h>
+#include <vector>
 
 #include "ArduinoBoard.h"
 #include "LibraryVersion.h"
@@ -74,13 +76,6 @@ constexpr uint8_t PWM_RESOLUTION_BITS = 10;
 constexpr uint32_t PWM_MAX_DUTY = (1UL << PWM_RESOLUTION_BITS) - 1;
 
 // ----------- Telemetry
-constexpr auto MOVING_DISTANCE_TOPIC_PREFIX = "LxMovingDistance";
-constexpr auto MOVING_ENERGY_TOPIC_PREFIX = "LxMovingEnergy";
-constexpr auto STILL_DISTANCE_TOPIC_PREFIX = "LxStillDistance";
-constexpr auto STILL_ENERGY_TOPIC_PREFIX = "LxStillEnergy";
-constexpr auto TARGET_STATE_TOPIC_PREFIX = "LxTargetState";
-constexpr auto PRESENCE_OUT_TOPIC_PREFIX = "LxPresenceOut";
-
 // Exceeds TelemetryConfig::republishIntervalS (30s) by 3x so unchanged publisher values
 // stay fresh while a powered-off publisher still allows the light to time out safely.
 constexpr uint16_t TELEMETRY_STALE_TIMEOUT_S = 90;
@@ -125,7 +120,7 @@ enum class LightMode : uint8_t
 
 ///
 /// <summary>
-/// Target presence state published on the LxTargetState telemetry topic.
+/// Target presence state published on the TargetState telemetry topic.
 /// </summary>
 ///
 enum class TargetState : uint8_t
@@ -144,9 +139,7 @@ SketchConfig SKETCH_CONFIG = {
    .enableOTA = true,
 };
 
-TelemetryConfig TELEMETRY_CONFIG = {
-   .topic = "unresolved",
-};
+TelemetryConfig TELEMETRY_CONFIG = {};
 
 ///
 /// <summary>
@@ -202,14 +195,6 @@ constexpr std::array<DeviceServerClient::CommandInfo, NUM_LIGHT_COMMANDS> LIGHT_
 }};
 
 ViewerSketch sketch(SKETCH_CONFIG, TELEMETRY_CONFIG, SITE_OPTIONS);
-
-// Resolved telemetry topics populated in setup() after resolveSiteLocation().
-std::string movingDistanceTopic;
-std::string movingEnergyTopic;
-std::string stillDistanceTopic;
-std::string stillEnergyTopic;
-std::string targetStateTopic;
-std::string presenceOutTopic;
 
 // Latest received presence telemetry values.
 TargetState targetState = TargetState::NONE;
@@ -520,11 +505,11 @@ bool hasActiveUartPresence()
 /// <summary>
 /// Updates cached presence readings when a telemetry sample arrives from Presence_Publisher.
 /// </summary>
-/// <param name="topic">Telemetry topic name for the received sample.</param>
+/// <param name="metadata">Structured metadata for the received sample.</param>
 /// <param name="value">Numeric sample value.</param>
 /// <param name="dtMicros">Microseconds since the previous sample on this topic.</param>
 ///
-void onTelemetrySample(const std::string& topic, double value, int64_t dtMicros)
+void onTelemetrySample(const TelemetryTopicMetadata& metadata, double value, int64_t dtMicros)
 {
    (void)dtMicros;
 
@@ -536,27 +521,27 @@ void onTelemetrySample(const std::string& topic, double value, int64_t dtMicros)
    telemetryReceived = true;
    telemetryStaleTimer.reset();
 
-   if (topic == movingDistanceTopic)
+   if (strcasecmp(metadata.quantity.c_str(), TelemetryQuantities::MOVING_DISTANCE) == 0)
    {
       movingDistanceCm = static_cast<uint16_t>(std::clamp(std::lround(value), 0L, static_cast<long>(UINT16_MAX)));
       hasMovingDist = true;
    }
-   else if (topic == movingEnergyTopic)
+   else if (strcasecmp(metadata.quantity.c_str(), TelemetryQuantities::MOVING_ENERGY) == 0)
    {
       movingEnergy = static_cast<uint8_t>(std::clamp(std::lround(value), 0L, static_cast<long>(MAX_ENERGY)));
       hasMovingEnergy = true;
    }
-   else if (topic == stillDistanceTopic)
+   else if (strcasecmp(metadata.quantity.c_str(), TelemetryQuantities::STILL_DISTANCE) == 0)
    {
       stillDistanceCm = static_cast<uint16_t>(std::clamp(std::lround(value), 0L, static_cast<long>(UINT16_MAX)));
       hasStillDist = true;
    }
-   else if (topic == stillEnergyTopic)
+   else if (strcasecmp(metadata.quantity.c_str(), TelemetryQuantities::STILL_ENERGY) == 0)
    {
       stillEnergy = static_cast<uint8_t>(std::clamp(std::lround(value), 0L, static_cast<long>(MAX_ENERGY)));
       hasStillEnergy = true;
    }
-   else if (topic == targetStateTopic)
+   else if (strcasecmp(metadata.quantity.c_str(), TelemetryQuantities::TARGET_STATE) == 0)
    {
       long rawState = std::lround(value);
       if (rawState >= static_cast<long>(TargetState::NONE) && rawState <= static_cast<long>(TargetState::BOTH))
@@ -565,7 +550,7 @@ void onTelemetrySample(const std::string& topic, double value, int64_t dtMicros)
          hasUartTelemetry = true;
       }
    }
-   else if (topic == presenceOutTopic)
+   else if (strcasecmp(metadata.quantity.c_str(), TelemetryQuantities::PRESENCE_OUT) == 0)
    {
       outPinHigh = (value >= 0.5);
       hasOutTelemetry = true;
@@ -752,26 +737,14 @@ void setup()
    sketch.beginBanner();
 
    sketch.resolveSiteLocation();
-   std::string suffix = "/" + sketch.siteLocation();
-   movingDistanceTopic = std::string(MOVING_DISTANCE_TOPIC_PREFIX) + suffix;
-   movingEnergyTopic = std::string(MOVING_ENERGY_TOPIC_PREFIX) + suffix;
-   stillDistanceTopic = std::string(STILL_DISTANCE_TOPIC_PREFIX) + suffix;
-   stillEnergyTopic = std::string(STILL_ENERGY_TOPIC_PREFIX) + suffix;
-   targetStateTopic = std::string(TARGET_STATE_TOPIC_PREFIX) + suffix;
-   presenceOutTopic = std::string(PRESENCE_OUT_TOPIC_PREFIX) + suffix;
-
    sketch.beginConnect();
 
-   TelemetrySubscriber* client = sketch.beginTelemetry(movingDistanceTopic.c_str());
-   client->onSample(onTelemetrySample);
-   client->setTopics({
-      movingDistanceTopic,
-      movingEnergyTopic,
-      stillDistanceTopic,
-      stillEnergyTopic,
-      targetStateTopic,
-      presenceOutTopic,
+   TelemetrySubscriber* client = sketch.beginTelemetry(TelemetryTopicFilter{
+      .site = sketch.site().c_str(),
+      .location = sketch.location().c_str(),
+      .group = TelemetryGroups::PRESENCE,
    });
+   client->onSample(onTelemetrySample);
 
    sketch.completeInitialization();
 }

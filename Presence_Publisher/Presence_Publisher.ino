@@ -5,15 +5,15 @@
 // digital OUT pin on GPIO 5) and publishes live sensing telemetry via PublisherSketch
 // (telemetry-only, no InfluxDB) for consumption by Light_Controller and other subscribers.
 // Also connects to the DeviceServer for OTA firmware updates, logging, and GetReadings,
-// and turns the onboard status LED orange while the sensor's OUT pin (LxPresenceOut) is HIGH.
+// and turns the onboard status LED orange while the sensor's OUT pin (PresenceOut) is HIGH.
 //
 // Telemetry topics (site defaults to Bragg; location is prompted on first boot and saved):
-// - LxMovingDistance/<site>/<location>: Moving target distance (cm)
-// - LxMovingEnergy/<site>/<location>:   Moving target signal energy (%)
-// - LxStillDistance/<site>/<location>:  Stationary target distance (cm)
-// - LxStillEnergy/<site>/<location>:    Stationary target signal energy (%)
-// - LxTargetState/<site>/<location>:    Target presence state (0=none, 1=moving, 2=still, 3=both)
-// - LxPresenceOut/<site>/<location>:    Digital OUT pin presence state (0 or 1)
+// - <Site>/Presence/<Location>/MovingDistance: Moving target distance (cm)
+// - <Site>/Presence/<Location>/MovingEnergy:   Moving target signal energy (%)
+// - <Site>/Presence/<Location>/StillDistance:  Stationary target distance (cm)
+// - <Site>/Presence/<Location>/StillEnergy:    Stationary target signal energy (%)
+// - <Site>/Presence/<Location>/TargetState:    Target presence state (0=none, 1=moving, 2=still, 3=both)
+// - <Site>/Presence/<Location>/PresenceOut:    Digital OUT pin presence state (0 or 1)
 //
 // DeviceServer commands:
 // - GetReadings (gr): Reports live LD2410C radar readings and OUT pin state.
@@ -47,23 +47,15 @@ constexpr auto PREFERENCES_NAMESPACE = "PresencePub";
 constexpr uint8_t SENSOR_OUT_PIN = 5;
 
 // ----------- Telemetry
-constexpr size_t MAX_TOPIC_LENGTH = 64;
 constexpr uint8_t TELEMETRY_PUBLISH_RATE_HZ = 4;
 constexpr uint16_t TELEMETRY_PUBLISH_INTERVAL_MS = 1000 / TELEMETRY_PUBLISH_RATE_HZ;
-constexpr auto MOVING_DISTANCE_TOPIC_PREFIX = "LxMovingDistance";
-constexpr auto MOVING_ENERGY_TOPIC_PREFIX = "LxMovingEnergy";
-constexpr auto STILL_DISTANCE_TOPIC_PREFIX = "LxStillDistance";
-constexpr auto STILL_ENERGY_TOPIC_PREFIX = "LxStillEnergy";
-constexpr auto TARGET_STATE_TOPIC_PREFIX = "LxTargetState";
-constexpr auto PRESENCE_OUT_TOPIC_PREFIX = "LxPresenceOut";
 
-// Topic buffers populated once site and location are resolved (see onSiteResolved()).
-std::array<char, MAX_TOPIC_LENGTH> movingDistanceTopic = {};
-std::array<char, MAX_TOPIC_LENGTH> movingEnergyTopic = {};
-std::array<char, MAX_TOPIC_LENGTH> stillDistanceTopic = {};
-std::array<char, MAX_TOPIC_LENGTH> stillEnergyTopic = {};
-std::array<char, MAX_TOPIC_LENGTH> targetStateTopic = {};
-std::array<char, MAX_TOPIC_LENGTH> presenceOutTopic = {};
+TelemetryTopicHandle movingDistanceTopic;
+TelemetryTopicHandle movingEnergyTopic;
+TelemetryTopicHandle stillDistanceTopic;
+TelemetryTopicHandle stillEnergyTopic;
+TelemetryTopicHandle targetStateTopic;
+TelemetryTopicHandle presenceOutTopic;
 
 SketchConfig SKETCH_CONFIG = {
    .sketchName = SKETCH_NAME,
@@ -74,7 +66,8 @@ SketchConfig SKETCH_CONFIG = {
 };
 
 TelemetryConfig TELEMETRY_CONFIG = {
-   .topic = movingDistanceTopic.data(),
+   .group = TelemetryGroups::PRESENCE,
+   .quantity = TelemetryQuantities::MOVING_DISTANCE,
    .decimals = 0,
    .unit = TelemetryUnits::CENTIMETERS,
    .description = "Moving target distance",
@@ -89,7 +82,7 @@ bool showingPresenceLed = false;
 ///
 /// <summary>
 /// Updates the onboard status LED to orange while the sensor's OUT pin is HIGH
-/// (LxPresenceOut == 1), restoring the normal RUNNING color when OUT goes LOW.
+/// (PresenceOut == 1), restoring the normal RUNNING color when OUT goes LOW.
 /// Leaves non-RUNNING statuses (connecting, updating, failed) and Locate flashing intact.
 /// </summary>
 /// <param name="presenceOut">True when the LD2410C OUT pin is HIGH.</param>
@@ -125,30 +118,6 @@ void updatePresenceLed(bool presenceOut)
 
 ///
 /// <summary>
-/// Builds and registers the telemetry topics once the site and location have been resolved.
-/// </summary>
-/// <param name="site">The resolved site/location context.</param>
-///
-void onSiteResolved(const InfluxContext& site)
-{
-   std::string suffix = std::string("/") + site.site + "/" + site.location;
-   strlcpy(movingDistanceTopic.data(), (std::string(MOVING_DISTANCE_TOPIC_PREFIX) + suffix).c_str(), movingDistanceTopic.size());
-   strlcpy(movingEnergyTopic.data(), (std::string(MOVING_ENERGY_TOPIC_PREFIX) + suffix).c_str(), movingEnergyTopic.size());
-   strlcpy(stillDistanceTopic.data(), (std::string(STILL_DISTANCE_TOPIC_PREFIX) + suffix).c_str(), stillDistanceTopic.size());
-   strlcpy(stillEnergyTopic.data(), (std::string(STILL_ENERGY_TOPIC_PREFIX) + suffix).c_str(), stillEnergyTopic.size());
-   strlcpy(targetStateTopic.data(), (std::string(TARGET_STATE_TOPIC_PREFIX) + suffix).c_str(), targetStateTopic.size());
-   strlcpy(presenceOutTopic.data(), (std::string(PRESENCE_OUT_TOPIC_PREFIX) + suffix).c_str(), presenceOutTopic.size());
-
-   sketch.createTopic(movingDistanceTopic.data(), TelemetryTopicMetadata{ .unit = TelemetryUnits::CENTIMETERS, .description = "Moving target distance", .decimals = 0 });
-   sketch.createTopic(movingEnergyTopic.data(), TelemetryTopicMetadata{ .unit = TelemetryUnits::PERCENT, .description = "Moving target signal energy", .decimals = 0 });
-   sketch.createTopic(stillDistanceTopic.data(), TelemetryTopicMetadata{ .unit = TelemetryUnits::CENTIMETERS, .description = "Stationary target distance", .decimals = 0 });
-   sketch.createTopic(stillEnergyTopic.data(), TelemetryTopicMetadata{ .unit = TelemetryUnits::PERCENT, .description = "Stationary target signal energy", .decimals = 0 });
-   sketch.createTopic(targetStateTopic.data(), TelemetryTopicMetadata{ .description = "Target presence state (0 = none, 1 = moving, 2 = stationary, 3 = both)", .decimals = 0 });
-   sketch.createTopic(presenceOutTopic.data(), TelemetryTopicMetadata{ .description = "Digital OUT pin presence state (0 = none, 1 = detected)", .decimals = 0 });
-}
-
-///
-/// <summary>
 /// Publishes the latest LD2410C sensing values to the telemetry server.
 /// </summary>
 ///
@@ -158,14 +127,14 @@ void publishTelemetry()
    {
       // Submit distance and energy before target state so subscribers already have the
       // matching frame measurements when a state transition arrives.
-      sketch.submit(movingDistanceTopic.data(), sensor.movingDistanceCm());
-      sketch.submit(movingEnergyTopic.data(), sensor.movingEnergy());
-      sketch.submit(stillDistanceTopic.data(), sensor.stationaryDistanceCm());
-      sketch.submit(stillEnergyTopic.data(), sensor.stationaryEnergy());
-      sketch.submit(targetStateTopic.data(), static_cast<uint8_t>(sensor.targetState()));
+      sketch.submit(movingDistanceTopic, sensor.movingDistanceCm());
+      sketch.submit(movingEnergyTopic, sensor.movingEnergy());
+      sketch.submit(stillDistanceTopic, sensor.stationaryDistanceCm());
+      sketch.submit(stillEnergyTopic, sensor.stationaryEnergy());
+      sketch.submit(targetStateTopic, static_cast<uint8_t>(sensor.targetState()));
    }
 
-   sketch.submit(presenceOutTopic.data(), sensor.isOutPinHigh() ? 1 : 0);
+   sketch.submit(presenceOutTopic, sensor.isOutPinHigh() ? 1 : 0);
 }
 
 ///
@@ -201,7 +170,40 @@ void setup()
       pinMode(SENSOR_OUT_PIN, INPUT_PULLDOWN);
       return true;
    });
-   sketch.onSiteResolved(onSiteResolved);
+   movingDistanceTopic = sketch.createTopic(TelemetryTopicMetadata{
+      .quantity = TelemetryQuantities::MOVING_DISTANCE,
+      .unit = TelemetryUnits::CENTIMETERS,
+      .description = "Moving target distance",
+      .decimals = 0,
+   });
+   movingEnergyTopic = sketch.createTopic(TelemetryTopicMetadata{
+      .quantity = TelemetryQuantities::MOVING_ENERGY,
+      .unit = TelemetryUnits::PERCENT,
+      .description = "Moving target signal energy",
+      .decimals = 0,
+   });
+   stillDistanceTopic = sketch.createTopic(TelemetryTopicMetadata{
+      .quantity = TelemetryQuantities::STILL_DISTANCE,
+      .unit = TelemetryUnits::CENTIMETERS,
+      .description = "Stationary target distance",
+      .decimals = 0,
+   });
+   stillEnergyTopic = sketch.createTopic(TelemetryTopicMetadata{
+      .quantity = TelemetryQuantities::STILL_ENERGY,
+      .unit = TelemetryUnits::PERCENT,
+      .description = "Stationary target signal energy",
+      .decimals = 0,
+   });
+   targetStateTopic = sketch.createTopic(TelemetryTopicMetadata{
+      .quantity = TelemetryQuantities::TARGET_STATE,
+      .description = "Target presence state (0 = none, 1 = moving, 2 = stationary, 3 = both)",
+      .decimals = 0,
+   });
+   presenceOutTopic = sketch.createTopic(TelemetryTopicMetadata{
+      .quantity = TelemetryQuantities::PRESENCE_OUT,
+      .description = "Digital OUT pin presence state (0 = none, 1 = detected)",
+      .decimals = 0,
+   });
    sketch.onReadings(formatReadings, "Reports the latest LD2410C radar readings");
 
    sketch.begin();

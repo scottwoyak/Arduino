@@ -17,6 +17,8 @@ namespace TelemetryGroups
    inline constexpr const char* AIR_QUALITY = "AirQuality";
    inline constexpr const char* HVAC = "HVAC";
    inline constexpr const char* ENVIRONMENT = "Environment";
+   inline constexpr const char* PRESENCE = "Presence";
+   inline constexpr const char* GATE = "Gate";
    inline constexpr const char* WEATHER = "Weather";
    inline constexpr const char* WATER = "Water";
    inline constexpr const char* SYSTEM = "System";
@@ -61,6 +63,18 @@ namespace TelemetryQuantities
 
    // Environment
    inline constexpr const char* ILLUMINANCE = "Illuminance";
+   inline constexpr const char* DISTANCE = "Distance";
+
+   // Presence
+   inline constexpr const char* MOVING_DISTANCE = "MovingDistance";
+   inline constexpr const char* MOVING_ENERGY = "MovingEnergy";
+   inline constexpr const char* STILL_DISTANCE = "StillDistance";
+   inline constexpr const char* STILL_ENERGY = "StillEnergy";
+   inline constexpr const char* TARGET_STATE = "TargetState";
+   inline constexpr const char* PRESENCE_OUT = "PresenceOut";
+
+   // Gate
+   inline constexpr const char* ANGLE = "Angle";
 
    // Weather
    inline constexpr const char* WIND_SPEED = "WindSpeed";
@@ -83,6 +97,7 @@ namespace TelemetryQuantities
    inline constexpr const char* FREE_HEAP = "FreeHeap";
    inline constexpr const char* BATTERY = "Battery";
    inline constexpr const char* BATTERY_VOLTAGE = "BatteryVoltage";
+   inline constexpr const char* TEST = "Test";
 }
 
 ///

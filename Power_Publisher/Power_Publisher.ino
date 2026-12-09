@@ -12,7 +12,8 @@
 // or RMS current (A) on the touch display (tapping the display swaps between W and A;
 // dimming to 5% brightness when idle and restoring 50% brightness on touch or sensor
 // plug/unplug) and publishes per-channel power readings over WebSocket telemetry to
-// Power/<location>/<circuit>.
+// canonical structured topics <Site>/Power/<Location>/<Item>/Power (declaring site,
+// location, and group="Power" in hello, with item=<circuit>, quantity="Power", unit="W").
 //
 // DeviceServer GetConfig reports each CT preset as ct1..ct16 (or custom for a custom
 // calibration). SetConfig ct1 100SC selects a preset by name and applies it immediately.
@@ -132,8 +133,6 @@ constexpr uint16_t DISPLAY_UPDATE_INTERVAL_MS = 200; // 5 updates per second
 constexpr uint16_t AUTO_CAL_SAVE_INTERVAL_M = 30;    // Throttle gradual phase-drift NVS saves to 30 minutes
 
 // ----------- Telemetry Configuration
-constexpr auto POWER_TOPIC_PREFIX = "Power";
-constexpr size_t MAX_TOPIC_LENGTH = 64;
 constexpr uint8_t POWER_DECIMALS = 0;
 constexpr uint16_t TELEMETRY_PUBLISH_INTERVAL_MS = DISPLAY_UPDATE_INTERVAL_MS;
 
@@ -151,9 +150,8 @@ std::array<char[8], NUM_CT_INPUTS> defaultChannelNames = {
 std::array<float, NUM_CT_INPUTS> ctAmps = {};
 std::array<uint8_t, NUM_CT_INPUTS> ctTypeIndices = {};
 std::array<bool, NUM_CT_INPUTS> ct240V = {};
-std::array<char[MAX_TOPIC_LENGTH], NUM_CT_INPUTS> channelTopics = {};
-std::array<char[MAX_TOPIC_LENGTH], PowerSensorBase::MAX_DERIVED_CHANNELS> derivedPowerTopics = {};
-char primaryTelemetryTopic[MAX_TOPIC_LENGTH] = "";
+std::array<TelemetryTopicHandle, NUM_CT_INPUTS> channelTopics = {};
+std::array<TelemetryTopicHandle, PowerSensorBase::MAX_DERIVED_CHANNELS> derivedPowerTopics = {};
 bool hasPrimaryTelemetryChannel = false;
 size_t primaryTelemetryChannel = 0;
 bool telemetryTopicsResolved = false;
@@ -193,7 +191,7 @@ void sendSingleChannelAmpsPrompt();
 void sendSingleChannelVoltagePrompt();
 
 TelemetryConfig TELEMETRY_CONFIG = {
-   .topic = primaryTelemetryTopic,
+   .group = TelemetryGroups::POWER,
    .decimals = POWER_DECIMALS,
    .unit = TelemetryUnits::WATTS,
    .description = "Electrical power for this circuit",
@@ -220,46 +218,55 @@ PublisherSketch sketch(PUBLISHER_CONFIG, TELEMETRY_CONFIG);
 
 ///
 /// <summary>
-/// Rebuilds the per-channel telemetry topics as "Power/<location>/<circuit>" for each
-/// configured non-neutral CT (excluding "*White" neutral channels), registers any
-/// auto-synthesized split-phase derived channels (such as "<Prefix>Black" from
-/// "<Prefix>Red" + "<Prefix>White"), removes obsolete topics, and updates the active
-/// TelemetryPublisher topic immediately if running.
+/// Rebuilds the per-channel telemetry topic handles for each configured non-neutral CT
+/// (excluding "*White" neutral channels), registers any auto-synthesized split-phase
+/// derived channels (such as "&lt;Prefix&gt;Black" from "&lt;Prefix&gt;Red" +
+/// "&lt;Prefix&gt;White") with explicit structured metadata, removes obsolete topics,
+/// and updates the active TelemetryPublisher primary topic immediately if running.
 /// </summary>
 ///
 void refreshTelemetryTopics()
 {
-   std::vector<std::string> oldTopics;
+   std::vector<TelemetryTopicHandle> oldHandles;
    if (sketch.client() != nullptr)
    {
-      oldTopics = sketch.client()->getTopics();
+      oldHandles = sketch.client()->getTopicHandles();
    }
-   std::vector<std::string> newTopics;
+
+   std::vector<TelemetryTopicHandle> newHandles;
    std::string deviceLocation = sketch.location().c_str();
-   std::string topicPrefix = std::string(POWER_TOPIC_PREFIX) + "/";
-   if (!deviceLocation.empty())
-   {
-      topicPrefix += deviceLocation + "/";
-   }
 
    bool foundPrimary = false;
    for (size_t i = 0; i < NUM_CT_INPUTS; i++)
    {
       if (ctLocations[i][0] != '\0' && !powerSensor.isWhiteChannel(i))
       {
-         std::string fullTopic = topicPrefix + ctLocations[i];
-         strlcpy(channelTopics[i], fullTopic.c_str(), sizeof(channelTopics[i]));
-         newTopics.push_back(channelTopics[i]);
          if (!foundPrimary)
          {
             primaryTelemetryChannel = i;
-            strlcpy(primaryTelemetryTopic, fullTopic.c_str(), sizeof(primaryTelemetryTopic));
             foundPrimary = true;
+         }
+
+         if (telemetryEnabled && telemetryTopicsResolved)
+         {
+            channelTopics[i] = sketch.createTopic(TelemetryTopicMetadata{
+               .location = deviceLocation,
+               .item = ctLocations[i],
+               .quantity = TelemetryQuantities::POWER,
+               .unit = TelemetryUnits::WATTS,
+               .description = "Electrical power for this circuit",
+               .decimals = POWER_DECIMALS,
+            });
+            newHandles.push_back(channelTopics[i]);
+         }
+         else
+         {
+            channelTopics[i] = {};
          }
       }
       else
       {
-         channelTopics[i][0] = '\0';
+         channelTopics[i] = {};
       }
    }
 
@@ -268,13 +275,26 @@ void refreshTelemetryTopics()
    {
       if (d < numDerived && powerSensor.derivedChannelName(d)[0] != '\0')
       {
-         std::string fullTopic = topicPrefix + powerSensor.derivedChannelName(d);
-         strlcpy(derivedPowerTopics[d], fullTopic.c_str(), sizeof(derivedPowerTopics[d]));
-         newTopics.push_back(derivedPowerTopics[d]);
+         if (telemetryEnabled && telemetryTopicsResolved)
+         {
+            derivedPowerTopics[d] = sketch.createTopic(TelemetryTopicMetadata{
+               .location = deviceLocation,
+               .item = powerSensor.derivedChannelName(d),
+               .quantity = TelemetryQuantities::POWER,
+               .unit = TelemetryUnits::WATTS,
+               .description = "Electrical power for this circuit",
+               .decimals = POWER_DECIMALS,
+            });
+            newHandles.push_back(derivedPowerTopics[d]);
+         }
+         else
+         {
+            derivedPowerTopics[d] = {};
+         }
       }
       else
       {
-         derivedPowerTopics[d][0] = '\0';
+         derivedPowerTopics[d] = {};
       }
    }
 
@@ -282,31 +302,32 @@ void refreshTelemetryTopics()
    if (!foundPrimary)
    {
       primaryTelemetryChannel = 0;
-      primaryTelemetryTopic[0] = '\0';
    }
 
    if (telemetryEnabled)
    {
       if (sketch.client() != nullptr)
       {
-         for (const std::string& topic : oldTopics)
+         for (TelemetryTopicHandle handle : oldHandles)
          {
-            if (std::find(newTopics.begin(), newTopics.end(), topic) == newTopics.end())
+            bool stillExists = std::any_of(newHandles.begin(), newHandles.end(), [handle](TelemetryTopicHandle candidate)
             {
-               sketch.client()->removeTopic(topic.c_str());
+               return candidate == handle;
+            });
+            if (!stillExists)
+            {
+               sketch.removeTopic(handle);
             }
          }
       }
-      if (telemetryTopicsResolved)
+
+      if (hasPrimaryTelemetryChannel && channelTopics[primaryTelemetryChannel].isValid())
       {
-         for (const std::string& topic : newTopics)
-         {
-            sketch.createTopic(topic.c_str(), TelemetryTopicMetadata{ .unit = TelemetryUnits::WATTS, .description = "Electrical power for this circuit", .decimals = POWER_DECIMALS });
-         }
+         sketch.setPrimaryTopic(channelTopics[primaryTelemetryChannel]);
       }
-      if (sketch.client() != nullptr)
+      else
       {
-         sketch.client()->setTopic(primaryTelemetryTopic);
+         sketch.setPrimaryTopic({});
       }
    }
 }
@@ -890,6 +911,12 @@ void onSingleChannelLocationAnswer(const char* line)
    if (input.length() > 0)
    {
       const char* newLoc = isClearLocationValue(input.c_str()) ? "" : input.c_str();
+      if (strchr(newLoc, '/') != nullptr)
+      {
+         DeviceServerClient::shell().println("Error: circuit name must not contain '/'.");
+         sendSingleChannelLocationPrompt();
+         return;
+      }
       int duplicateChannel = findDuplicateChannel(interactivePromptIndex, newLoc);
       if (duplicateChannel >= 0)
       {
@@ -1033,6 +1060,12 @@ void onInteractiveLocationItemAnswer(const char* line)
    if (input.length() > 0)
    {
       const char* newLoc = isClearLocationValue(input.c_str()) ? "" : input.c_str();
+      if (strchr(newLoc, '/') != nullptr)
+      {
+         DeviceServerClient::shell().println("Error: circuit name must not contain '/'.");
+         sendNextLocationPrompt();
+         return;
+      }
       int duplicateChannel = findDuplicateChannel(interactivePromptIndex, newLoc);
       if (duplicateChannel >= 0)
       {
@@ -1400,6 +1433,11 @@ bool trySetExtraConfig(const std::string& key, const std::string& value, std::st
 
          bool clear = isClearLocationValue(value.c_str());
          const char* newLoc = clear ? "" : value.c_str();
+         if (strchr(newLoc, '/') != nullptr)
+         {
+            result = "Error: circuit name must not contain '/'";
+            return true;
+         }
          int duplicateChannel = findDuplicateChannel(i, newLoc);
          if (duplicateChannel >= 0)
          {
@@ -2238,12 +2276,30 @@ String promptSettingsTouchText(const char* title, const String& initialValue, bo
 ///
 void editDeviceLocationTouch()
 {
-   String entered = promptSettingsTouchText("Enter Location", sketch.location());
-   entered.trim();
-   if (entered.length() > 0 && entered != sketch.location())
+   String kbTitle = "Enter Location";
+   String initialText = sketch.location();
+
+   while (true)
    {
-      sketch.setLocation(entered.c_str());
-      refreshTelemetryTopics();
+      bool cancelled = false;
+      String entered = promptSettingsTouchText(kbTitle.c_str(), initialText, false, &cancelled);
+      if (cancelled)
+      {
+         return;
+      }
+      entered.trim();
+      if (entered.indexOf('/') >= 0)
+      {
+         kbTitle = "No '/' allowed - try again";
+         initialText = entered;
+         continue;
+      }
+      if (entered.length() > 0 && entered != sketch.location())
+      {
+         sketch.setLocation(entered.c_str());
+         refreshTelemetryTopics();
+      }
+      return;
    }
 }
 
@@ -2317,6 +2373,12 @@ void editChannelLocationTouch(size_t ch)
       entered.trim();
       bool clear = (entered.length() == 0) || isClearLocationValue(entered.c_str());
       const char* newLoc = clear ? "" : entered.c_str();
+      if (strchr(newLoc, '/') != nullptr)
+      {
+         kbTitle = "No '/' allowed - try again";
+         initialText = entered;
+         continue;
+      }
       int duplicateChannel = findDuplicateChannel(ch, newLoc);
       if (duplicateChannel < 0)
       {
@@ -2986,7 +3048,7 @@ void loop()
       {
          for (size_t i = 0; i < NUM_CT_INPUTS; i++)
          {
-            if ((!hasPrimaryTelemetryChannel || i != primaryTelemetryChannel) && channelTopics[i][0] != '\0')
+            if ((!hasPrimaryTelemetryChannel || i != primaryTelemetryChannel) && channelTopics[i].isValid())
             {
                sketch.submit(channelTopics[i], powerSensor.watts(i));
             }
@@ -2995,7 +3057,7 @@ void loop()
          size_t numDerived = powerSensor.derivedChannelCount();
          for (size_t d = 0; d < numDerived; d++)
          {
-            if (derivedPowerTopics[d][0] != '\0')
+            if (derivedPowerTopics[d].isValid())
             {
                sketch.submit(derivedPowerTopics[d], powerSensor.derivedWatts(d));
             }

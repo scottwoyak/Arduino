@@ -23,17 +23,21 @@
 // selected Visual Micro board (that board has no dedicated board package entry).
 //#define ARDUINO_WAVESHARE_ESP32S3_TOUCH_LCD_43
 
-// Declares which extra VLW font sizes this sketch actually uses (4 - see MAX_HEADER_TEXT_SIZE
-// below; 2 and 3 are always included regardless, see ArduinoWithDisplay.h).
+// Declares which VLW font sizes this sketch actually uses (2 and 3 are always included;
+// 4 for MAX_HEADER_TEXT_SIZE; 5 for DEFAULT_HEADING_SIZE on larger displays). Excluding
+// unused sizes 1, 6, and 7 saves ~147 KB of flash so OTA updates fit in 1.9 MB partitions.
+#define TEXT_SIZES_CUSTOM
 #define TEXT_SIZE_4
+#define TEXT_SIZE_5
 
 #include <string>
+#include <vector>
 
-constexpr const char* TELEMETRY_TOPICS[] = { "Wind/Lake", "Wind/Bragg" };
+constexpr const char* SITE_OPTIONS[] = { "Lake", "Bragg" };
 constexpr auto PREFERENCES_NAMESPACE = "WindViewer";
 
-// Selected at startup via prompt in setup().
-std::string telemetryTopic;
+// Short display header ("Wind/<Site>"), built once the site is resolved in setup().
+std::string headerTitle;
 
 #include "ArduinoBoard.h"
 
@@ -69,11 +73,9 @@ SketchConfig SKETCH_CONFIG = {
    .enableOTA = true,
 };
 
-TelemetryConfig TELEMETRY_CONFIG = {
-   .prompts = TELEMETRY_TOPICS,
-};
+TelemetryConfig TELEMETRY_CONFIG = {};
 
-ViewerSketch sketch(SKETCH_CONFIG, TELEMETRY_CONFIG);
+ViewerSketch sketch(SKETCH_CONFIG, TELEMETRY_CONFIG, SITE_OPTIONS);
 
 Format speedFormat("##.# mph", Format::Alignment::RIGHT);
 Format axisValueL("##.#", Format::Alignment::LEFT);
@@ -142,12 +144,12 @@ void initLayout()
    uint16_t displayWidth = sketch.arduino.width();
    uint16_t displayHeight = sketch.arduino.height();
 
-   // use the largest header size where the topic and the right-aligned speed still fit
+   // use the largest header size where the title and the right-aligned speed still fit
    // on a single line
    headerTextSize = MIN_TEXT_SIZE;
    for (uint8_t size = MAX_HEADER_TEXT_SIZE; size > MIN_TEXT_SIZE; size--)
    {
-      uint16_t numChars = telemetryTopic.length() + SPEED_NUM_CHARS;
+      uint16_t numChars = headerTitle.length() + SPEED_NUM_CHARS;
       if (sketch.arduino.charW(size) * numChars <= displayWidth)
       {
          headerTextSize = size;
@@ -170,14 +172,14 @@ void initLayout()
 
 ///
 /// <summary>
-/// Draws the sketch's title header (the telemetry topic) at the top of the display.
+/// Draws the sketch's title header ("Wind/<Site>") at the top of the display.
 /// </summary>
 ///
 void displayHeader()
 {
    sketch.arduino.setCursor(0, 0);
    sketch.arduino.setTextSize(headerTextSize);
-   sketch.arduino.println(telemetryTopic, Color::HEADING);
+   sketch.arduino.println(headerTitle, Color::HEADING);
 }
 
 ///
@@ -237,18 +239,64 @@ public:
 
 WindTelemetryHandler telemetryHandler(sketch.getStatus());
 
+///
+/// <summary>
+/// Migrates a legacy Wind_Viewer topic preference ("Wind/Lake" or "Wind/Bragg")
+/// to the shared Device site preference so OTA-updated viewers don't block on a
+/// first-boot site prompt.
+/// </summary>
+///
+void migrateLegacyTopicToSite()
+{
+   bool hasSite = false;
+   if (sketch.arduino.preferences.begin("Device", true))
+   {
+      hasSite = sketch.arduino.preferences.isKey("site");
+      sketch.arduino.preferences.end();
+   }
+   if (hasSite)
+   {
+      return;
+   }
+
+   String legacyTopic;
+   if (sketch.arduino.preferences.begin(PREFERENCES_NAMESPACE, true))
+   {
+      if (sketch.arduino.preferences.isKey("topic"))
+      {
+         legacyTopic = sketch.arduino.preferences.getString("topic");
+      }
+      sketch.arduino.preferences.end();
+   }
+
+   for (const char* option : SITE_OPTIONS)
+   {
+      if (legacyTopic.equalsIgnoreCase(String("Wind/") + option))
+      {
+         if (sketch.arduino.preferences.begin("Device", false))
+         {
+            sketch.arduino.preferences.putString("site", option);
+            sketch.arduino.preferences.end();
+         }
+         break;
+      }
+   }
+}
+
 void setup()
 {
    SerialX::begin();
 
    sketch.beginBanner();
 
-   telemetryTopic = sketch.resolveTopic();
+   migrateLegacyTopicToSite();
+   sketch.resolveSite();
+   headerTitle = "Wind/" + std::string(sketch.site().c_str());
 
    sketch.beginConnect();
 
-   // the layout depends on the selected topic's length, so build it only once the
-   // topic is known
+   // the layout depends on the header title's length, so build it only once the
+   // site is known
    initLayout();
 
    speedColorRange.addStop(0, Color::LIME);
@@ -259,7 +307,11 @@ void setup()
    histogramChart->setColorRange(&speedColorRange);
    rollingChart->setColorRange(&speedColorRange);
 
-   sketch.beginTelemetry(&telemetryHandler);
+   sketch.beginTelemetry(TelemetryTopicFilter{
+      .site = sketch.site().c_str(),
+      .group = TelemetryGroups::WEATHER,
+      .quantity = TelemetryQuantities::WIND_SPEED,
+   }, &telemetryHandler);
    delay(1000);
 
    Logger.logInitializationComplete();

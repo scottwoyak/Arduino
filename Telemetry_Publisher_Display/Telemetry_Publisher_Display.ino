@@ -42,10 +42,12 @@
 const auto VERSION = MakeVersion("1.0");
 constexpr auto SKETCH_NAME = "Telemetry_Publisher_Display";
 constexpr uint32_t BAUD_RATE = 115200;
-constexpr auto TOPIC = "Test";
 
 TelemetryConfig TELEMETRY_CONFIG = {
-   .topic = TOPIC,
+   .site = "Test",
+   .location = "Bench",
+   .group = TelemetryGroups::SYSTEM,
+   .quantity = TelemetryQuantities::TEST,
    .decimals = 3,
    .description = "Simulated wave test sensor reading",
 };
@@ -99,7 +101,7 @@ void loop()
    if (publishTimer.ready())
    {
       float value = sensor.get();
-      client.submit(TOPIC, value);
+      client.submitPrimary(value);
 
       if (!needsInitialDisplay)
       {
@@ -126,11 +128,11 @@ void loop()
       sketch.arduino.setTextSize(2);
       table.clearRows();
       table.setPosition(0, sketch.arduino.getCursor().y);
-      table.addRow("Topic", "                    ");
+      table.addRow("Topic", "                        ");
       table.addRow("Host", "                        ", Color::VALUE2);
       table.addRow("Rate", "###/s");
 
-      table.setValue(0, TOPIC, Color::VALUE);
+      table.setValue(0, client.getTopic(), Color::VALUE);
       table.setValue(1, client.getHost(), Color::VALUE2);
       table.setValueNone(2);
       table.draw();

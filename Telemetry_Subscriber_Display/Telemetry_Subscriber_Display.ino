@@ -39,7 +39,16 @@
 const auto VERSION = MakeVersion("1.0");
 constexpr auto SKETCH_NAME = "Telemetry_Subscriber_Display";
 constexpr uint32_t BAUD_RATE = 115200;
-constexpr std::array<const char*, 4> TOPICS = { "Test", "Gate/Left", "Gate/Right", "Wind/Bragg" };
+constexpr auto TOPIC_TEST = "Test/System/Bench/Test";
+constexpr auto TOPIC_GATE_LEFT = "Bragg/Gate/Left/Angle";
+constexpr auto TOPIC_GATE_RIGHT = "Bragg/Gate/Right/Angle";
+constexpr auto TOPIC_WIND_BRAGG = "Bragg/Weather/Studio/WindSpeed";
+constexpr std::array<const char*, 4> TOPICS = {
+   TOPIC_TEST,
+   TOPIC_GATE_LEFT,
+   TOPIC_GATE_RIGHT,
+   TOPIC_WIND_BRAGG,
+};
 constexpr auto PREFERENCES_NAMESPACE = "Subscriber";
 
 // Selected at startup via prompt in setup().
@@ -73,6 +82,50 @@ constexpr uint8_t VALUE_SERIES_POINT_SIZE = 1;
 
 bool needsInitialDisplay = true;
 
+///
+/// <summary>
+/// Migrates a legacy saved topic ("Test", "Gate/Left", "Gate/Right", or "Wind/Bragg") in
+/// NVS to its canonical structured topic before resolveTopic() runs, so OTA updates don't
+/// trigger a first-boot prompt.
+/// </summary>
+///
+static void migrateLegacyTopic()
+{
+   String savedTopic;
+   if (sketch.arduino.preferences.begin(PREFERENCES_NAMESPACE, true))
+   {
+      if (sketch.arduino.preferences.isKey("topic"))
+      {
+         savedTopic = sketch.arduino.preferences.getString("topic");
+      }
+      sketch.arduino.preferences.end();
+   }
+
+   const char* migratedTopic = nullptr;
+   if (savedTopic == "Test")
+   {
+      migratedTopic = TOPIC_TEST;
+   }
+   else if (savedTopic == "Gate/Left")
+   {
+      migratedTopic = TOPIC_GATE_LEFT;
+   }
+   else if (savedTopic == "Gate/Right")
+   {
+      migratedTopic = TOPIC_GATE_RIGHT;
+   }
+   else if (savedTopic == "Wind/Bragg")
+   {
+      migratedTopic = TOPIC_WIND_BRAGG;
+   }
+
+   if (migratedTopic != nullptr && sketch.arduino.preferences.begin(PREFERENCES_NAMESPACE, false))
+   {
+      sketch.arduino.preferences.putString("topic", migratedTopic);
+      sketch.arduino.preferences.end();
+   }
+}
+
 void setup()
 {
    SerialX::begin(BAUD_RATE);
@@ -81,6 +134,7 @@ void setup()
 
    sketch.beginBanner();
 
+   migrateLegacyTopic();
    telemetryTopic = sketch.resolveTopic();
 
    sketch.beginConnect();
@@ -127,7 +181,7 @@ void loop()
       sketch.arduino.setTextSize(2);
       table.clearRows();
       table.setPosition(0, sketch.arduino.getCursor().y);
-      table.addRow("Topic", "                    ");
+      table.addRow("Topic", "                              ");
       table.addRow("Host", "                        ", Color::VALUE2);
       table.addRow("Rate", "###/s");
 

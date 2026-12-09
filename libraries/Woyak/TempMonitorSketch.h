@@ -5,6 +5,7 @@
 
 #include "MonitorSketch.h"
 #include "TelemetryClient.h"
+#include "TelemetryTaxonomy.h"
 #include "TelemetryUnits.h"
 #include "TempSensor.h"
 #include "Timer.h"
@@ -46,7 +47,6 @@ private:
    TimerSecs _uploadTimer{ INFLUX_INTERVAL_S };
    Timer _sensorTimer{ SENSOR_INTERVAL_MS };
    Timer _telemetryPublishTimer{ 1000 / TELEMETRY_PUBLISH_RATE_PER_SEC };
-   std::string _telemetryTopic;
    TelemetryEventHandler _telemetryHandler;
    TelemetryPublisher* _telemetryClient = nullptr;
 
@@ -118,25 +118,18 @@ private:
    ///
    void _afterOTASetup() override
    {
-      _telemetryTopic = "Temperature";
       const InfluxContext& resolvedSite = context();
-      if (resolvedSite.site != nullptr && resolvedSite.site[0] != '\0')
-      {
-         _telemetryTopic += std::string("/") + resolvedSite.site;
-      }
-      if (resolvedSite.location != nullptr && resolvedSite.location[0] != '\0')
-      {
-         _telemetryTopic += std::string("/") + resolvedSite.location;
-      }
-
       TelemetryConfig telemetryConfig = {
-         .topic = _telemetryTopic.c_str(),
+         .site = resolvedSite.site,
+         .location = resolvedSite.location,
+         .group = TelemetryGroups::CLIMATE,
+         .quantity = TelemetryQuantities::TEMPERATURE,
          .decimals = TELEMETRY_DECIMAL_PLACES,
          .unit = TelemetryUnits::FAHRENHEIT,
          .description = "Time-averaged temperature",
          .maxPublishRatePerSec = TELEMETRY_PUBLISH_RATE_PER_SEC,
       };
-      _telemetryClient = new TelemetryPublisher(_telemetryTopic, telemetryConfig, _status, &_telemetryHandler);
+      _telemetryClient = new TelemetryPublisher(telemetryConfig, _status, &_telemetryHandler);
       _telemetryClient->connect(_arduino, _status);
    }
 

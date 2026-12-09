@@ -242,7 +242,31 @@ public:
    }
 
    ///
-   /// <summary>Returns the resolved site name (empty until resolveSiteLocation() is called).</summary>
+   /// <summary>
+   /// Resolves this viewer's site without prompting for a location (see
+   /// SiteLocationResolver::resolveSite()), prompting (or loading the saved value from
+   /// Preferences) if needed, and registers site-only "GetConfig"/"SetConfig" commands
+   /// with DeviceServerClient. Also reports the resolved site as an init status line.
+   /// Call once from setup(), after beginBanner() and before beginConnect(). Only applies
+   /// if siteOptions was non-empty in the constructor.
+   /// </summary>
+   /// <param name="forcePrompt">If true, always offers to reconfigure even if a saved site exists.</param>
+   ///
+   void resolveSite(bool forcePrompt = false)
+   {
+      if (!forcePrompt)
+      {
+         Serial.println("Press buttonA or touch the screen now to reconfigure the site...");
+         forcePrompt = PreferencesResolver::waitForForcePrompt(_arduino, 2000);
+      }
+
+      Util::setSetupStep("Site configuration");
+      _siteLocationResolver.resolveSite(_arduino, forcePrompt);
+      _printAndLogStatus("Site... ", site().c_str());
+   }
+
+   ///
+   /// <summary>Returns the resolved site name (empty until resolveSiteLocation() or resolveSite() is called).</summary>
    ///
    const String& site() const
    {
@@ -295,6 +319,20 @@ public:
    {
       _client = new TelemetrySubscriber(topic, _telemetryConfig, _status, handler);
       return _startTelemetryClient();
+   }
+
+   ///
+   /// <summary>
+   /// Constructs the TelemetrySubscriber for a single metadata filter and connects it,
+   /// printing the standard "Telemetry..." init status line.
+   /// </summary>
+   /// <param name="filter">Metadata filter selecting the subscribed topic(s).</param>
+   /// <param name="handler">Event handler for connection lifecycle events, or nullptr to use a default handler.</param>
+   /// <returns>The constructed telemetry client, owned by this ViewerSketch.</returns>
+   ///
+   TelemetrySubscriber* beginTelemetry(const TelemetryTopicFilter& filter, TelemetryEventHandler* handler = nullptr)
+   {
+      return beginTelemetry(std::vector<TelemetryTopicFilter>{ filter }, handler);
    }
 
    ///

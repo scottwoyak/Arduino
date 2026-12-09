@@ -6,6 +6,7 @@
 #include <map>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <ArduinoJson.h>
@@ -381,6 +382,8 @@ public:
 ///
 class TelemetryClient : public WebSocketJsonClient
 {
+   friend class PublisherSketch;
+
 public:
    enum class Role
    {
@@ -389,6 +392,8 @@ public:
    };
 
    typedef std::function<void(const std::string& topic, double value, int64_t dtMicros)> SampleHandler;
+   typedef std::function<void(const TelemetryTopicMetadata& metadata, double value, int64_t dtMicros)> MetadataSampleHandler;
+   typedef std::function<void(double value, int64_t dtMicros)> ValueSampleHandler;
    typedef std::function<void(const std::string& topic, const TelemetryTopicMetadata& metadata)> TopicHandler;
    typedef std::function<void(const std::string& topic)> TopicRemovalHandler;
 
@@ -409,6 +414,7 @@ private:
    {
       std::string topic;
       TelemetryTopicMetadata metadata;
+      uint32_t handleId = 0;
       TopicState state = TopicState::UNSENT;
       bool metadataChanged = false;
       bool wanted = true;
@@ -419,6 +425,12 @@ private:
       TimerMillis ackTimer{ HANDSHAKE_ACK_TIMEOUT_MS };
    };
 
+   struct FilteredSampleBinding
+   {
+      TelemetryTopicFilter filter;
+      ValueSampleHandler handler;
+   };
+
    std::string _topic;
    TelemetryConfig _config;
    Role _role = Role::DEVICE;
@@ -427,13 +439,17 @@ private:
    std::string _group;
    std::vector<std::string> _topics;
    std::vector<TelemetryTopicFilter> _filters;
-   std::map<std::string, TelemetryTopicMetadata> _receivedTopics;
+   std::map<std::string, TelemetryTopicMetadata, std::less<>> _receivedTopics;
    SampleHandler _sampleHandler = nullptr;
+   MetadataSampleHandler _metadataSampleHandler = nullptr;
+   ValueSampleHandler _valueSampleHandler = nullptr;
+   std::vector<FilteredSampleBinding> _filteredSampleHandlers;
    TopicHandler _topicHandler = nullptr;
    TopicRemovalHandler _topicRemovalHandler = nullptr;
    float _value = NAN;
    RollingRate _rate;
    std::vector<TopicDefinition> _topicDefinitions;
+   uint32_t _nextTopicId = 1;
    bool _publishingEnabled = true;
 
    static constexpr float CONNECTION_WARNING_INTERVAL_M = 1.0f;
@@ -628,6 +644,192 @@ private:
          }
       }
       return nullptr;
+   }
+
+   const TopicDefinition* _findTopic(const char* topic) const
+   {
+      for (const TopicDefinition& definition : _topicDefinitions)
+      {
+         if (definition.topic == topic)
+         {
+            return &definition;
+         }
+      }
+      return nullptr;
+   }
+
+   TopicDefinition* _findTopic(TelemetryTopicHandle handle)
+   {
+      if (!handle.isValid())
+      {
+         return nullptr;
+      }
+      for (TopicDefinition& definition : _topicDefinitions)
+      {
+         if (definition.handleId == handle.id)
+         {
+            return &definition;
+         }
+      }
+      return nullptr;
+   }
+
+   const TopicDefinition* _findTopic(TelemetryTopicHandle handle) const
+   {
+      if (!handle.isValid())
+      {
+         return nullptr;
+      }
+      for (const TopicDefinition& definition : _topicDefinitions)
+      {
+         if (definition.handleId == handle.id)
+         {
+            return &definition;
+         }
+      }
+      return nullptr;
+   }
+
+   const TelemetryTopicMetadata* _findReceivedMetadata(std::string_view topic) const
+   {
+      auto it = _receivedTopics.find(topic);
+      return it != _receivedTopics.end() ? &it->second : nullptr;
+   }
+
+   std::string _resolveTopicName(const TelemetryTopicMetadata& metadata) const
+   {
+      const std::string& effectiveSite = !metadata.site.empty() ? metadata.site : _site;
+      const std::string& effectiveGroup = !metadata.group.empty() ? metadata.group : _group;
+      const std::string& effectiveLocation = !metadata.location.empty() ? metadata.location : _location;
+
+      ASSERT(!effectiveGroup.empty());
+      ASSERT(!metadata.quantity.empty());
+
+      return buildTelemetryTopic(
+         effectiveSite.c_str(),
+         effectiveGroup.c_str(),
+         effectiveLocation.c_str(),
+         metadata.quantity.c_str(),
+         metadata.item.c_str());
+   }
+
+   TelemetryTopicHandle _createTopic(const char* topic, const TelemetryTopicMetadata& metadata, uint32_t preferredId = 0)
+   {
+      ASSERT(_role == Role::DEVICE);
+      ASSERT(topic != nullptr && topic[0] != '\0');
+      ASSERT(metadata.decimals >= -1 && metadata.decimals <= 15);
+      ASSERT(metadata.location.find('/') == std::string::npos);
+      ASSERT(metadata.item.find('/') == std::string::npos);
+
+      if (preferredId != 0 && preferredId >= _nextTopicId)
+      {
+         _nextTopicId = preferredId + 1;
+      }
+
+      TopicDefinition* definition = _findTopic(topic);
+      if (definition == nullptr)
+      {
+         uint32_t id = preferredId != 0 ? preferredId : _nextTopicId++;
+         TopicDefinition created;
+         created.topic = topic;
+         created.metadata = metadata;
+         created.handleId = id;
+         _topicDefinitions.push_back(std::move(created));
+         return { id };
+      }
+
+      if (preferredId != 0)
+      {
+         definition->handleId = preferredId;
+      }
+
+      definition->wanted = true;
+      if (definition->state == TopicState::REMOVE_UNSENT || definition->state == TopicState::REMOVE_PENDING || definition->state == TopicState::REMOVE_TIMED_OUT)
+      {
+         definition->metadata = metadata;
+         return { definition->handleId };
+      }
+      if (definition->metadata == metadata)
+      {
+         if (definition->state == TopicState::REJECTED)
+         {
+            definition->state = TopicState::UNSENT;
+         }
+         return { definition->handleId };
+      }
+
+      definition->metadata = metadata;
+      definition->lastValue.clear();
+      if (definition->state == TopicState::PENDING || definition->state == TopicState::TIMED_OUT)
+      {
+         definition->metadataChanged = true;
+      }
+      else
+      {
+         definition->state = TopicState::UNSENT;
+      }
+      return { definition->handleId };
+   }
+
+   TelemetryTopicHandle _createTopicWithId(uint32_t handleId, const TelemetryTopicMetadata& metadata)
+   {
+      std::string topic = _resolveTopicName(metadata);
+      return _createTopic(topic.c_str(), metadata, handleId);
+   }
+
+   TelemetryTopicHandle _createTopicWithId(uint32_t handleId, const char* topic, const TelemetryTopicMetadata& metadata)
+   {
+      return _createTopic(topic, metadata, handleId);
+   }
+
+   bool _submitDefinition(TopicDefinition* definition, double value)
+   {
+      ASSERT(definition != nullptr);
+
+      if (!isReady() || !definition->wanted || definition->state != TopicState::APPROVED || std::isnan(value))
+      {
+         return false;
+      }
+      if (!std::isfinite(value))
+      {
+         _reportTopicError(std::string("Nonfinite sample for topic: ") + definition->topic);
+         return false;
+      }
+
+      const int8_t decimals = definition->metadata.decimals;
+      String formatted = decimals >= 0 ? String(value, static_cast<unsigned int>(decimals)) : String();
+      const bool unchanged = decimals >= 0 ? definition->lastValue == formatted.c_str() : definition->lastSample == value;
+      int64_t now = esp_timer_get_time();
+      if (definition->hasSubmitted && unchanged)
+      {
+         if (_config.republishIntervalS == 0 || (now - definition->micros) < _config.republishIntervalS * 1000000LL)
+         {
+            return false;
+         }
+      }
+
+      JsonDocument doc;
+      doc["type"] = "sample";
+      doc["topic"] = definition->topic;
+      doc["value"] = value;
+      doc["dt"] = definition->hasSubmitted ? now - definition->micros : 0;
+
+      std::string json;
+      serializeJson(doc, json);
+      if (!_webSocket.sendTXT(json.c_str()))
+      {
+         _reportTopicError(std::string("Could not send sample for topic: ") + definition->topic);
+         return false;
+      }
+
+      definition->micros = now;
+      definition->lastValue = formatted.c_str();
+      definition->lastSample = value;
+      definition->hasSubmitted = true;
+      _rate.tick();
+      DeviceHealth::telemetryRate = _rate.get(TELEMETRY_RATE_WINDOW_S);
+      DeviceHealth::telemetryRateMs = millis();
+      return true;
    }
 
    void _resetTopics()
@@ -957,13 +1159,41 @@ protected:
       }
 
       double value = doc["value"].as<double>();
+      int64_t dtMicros = doc["dt"] | 0;
       _value = (float)value;
       _rate.tick();
       DeviceHealth::telemetryRate = _rate.get(TELEMETRY_RATE_WINDOW_S);
       DeviceHealth::telemetryRateMs = millis();
       if (_sampleHandler != nullptr)
       {
-         _sampleHandler(topic, value, doc["dt"] | 0);
+         _sampleHandler(topic, value, dtMicros);
+      }
+      if (_valueSampleHandler != nullptr)
+      {
+         _valueSampleHandler(value, dtMicros);
+      }
+      if (_metadataSampleHandler != nullptr || !_filteredSampleHandlers.empty())
+      {
+         const TelemetryTopicMetadata* metadata = _findReceivedMetadata(topic);
+         TelemetryTopicMetadata fallbackMetadata;
+         if (metadata == nullptr && parseCanonicalTelemetryTopic(topic, &fallbackMetadata))
+         {
+            metadata = &fallbackMetadata;
+         }
+         if (metadata != nullptr)
+         {
+            if (_metadataSampleHandler != nullptr)
+            {
+               _metadataSampleHandler(*metadata, value, dtMicros);
+            }
+            for (const FilteredSampleBinding& binding : _filteredSampleHandlers)
+            {
+               if (binding.filter.matches(*metadata))
+               {
+                  binding.handler(value, dtMicros);
+               }
+            }
+         }
       }
       if (_handler != nullptr)
       {
@@ -1247,6 +1477,57 @@ public:
 
    ///
    /// <summary>
+   /// Sets the handler invoked for each received sample with its resolved structured
+   /// metadata (subscribers only). Falls back to parsing canonical topic segments if a
+   /// sample arrives before its server metadata frame.
+   /// </summary>
+   /// <param name="handler">Handler called with the topic metadata, value, and dt in microseconds.</param>
+   ///
+   void onSample(MetadataSampleHandler handler)
+   {
+      _metadataSampleHandler = handler;
+   }
+
+   ///
+   /// <summary>
+   /// Sets the handler invoked for each received sample without requiring topic or metadata
+   /// arguments (ideal for single-stream subscribers).
+   /// </summary>
+   /// <param name="handler">Handler called with the sample value and dt in microseconds.</param>
+   ///
+   void onSample(ValueSampleHandler handler)
+   {
+      _valueSampleHandler = handler;
+   }
+
+   ///
+   /// <summary>
+   /// Registers a callback invoked whenever a received sample's structured metadata matches
+   /// the given filter (case-insensitive AND across all non-empty filter fields). Multiple
+   /// filtered handlers may be registered on the same subscriber.
+   /// </summary>
+   /// <param name="filter">Metadata filter selecting which samples invoke this handler.</param>
+   /// <param name="handler">Handler called with the sample value and dt in microseconds.</param>
+   ///
+   void onSample(const TelemetryTopicFilter& filter, ValueSampleHandler handler)
+   {
+      ASSERT(handler != nullptr);
+
+      _filteredSampleHandlers.push_back({ filter, handler });
+   }
+
+   ///
+   /// <summary>
+   /// Removes all per-filter sample handlers registered via onSample(filter, handler).
+   /// </summary>
+   ///
+   void clearFilteredSampleHandlers()
+   {
+      _filteredSampleHandlers.clear();
+   }
+
+   ///
+   /// <summary>
    /// Registers a subscriber callback for topic definitions and metadata updates.
    /// </summary>
    /// <param name="handler">Handler receiving the topic and its complete attributes.</param>
@@ -1363,8 +1644,49 @@ public:
    ///
    const TelemetryTopicMetadata* getTopicMetadata(const std::string& topic) const
    {
-      auto it = _receivedTopics.find(topic);
-      return it != _receivedTopics.end() ? &it->second : nullptr;
+      return _findReceivedMetadata(topic);
+   }
+
+   ///
+   /// <summary>
+   /// Returns the latest server-supplied metadata for a subscribed topic without allocating
+   /// a temporary std::string, or nullptr if no metadata frame has been received.
+   /// </summary>
+   /// <param name="topic">Non-null topic name to look up.</param>
+   /// <returns>Pointer to cached metadata, or nullptr if unknown.</returns>
+   ///
+   const TelemetryTopicMetadata* getTopicMetadata(const char* topic) const
+   {
+      ASSERT(topic != nullptr);
+
+      return _findReceivedMetadata(topic);
+   }
+
+   ///
+   /// <summary>
+   /// Returns the publisher metadata for a created topic handle, or nullptr if not found.
+   /// </summary>
+   /// <param name="handle">Topic handle returned by createTopic().</param>
+   /// <returns>Pointer to stored metadata, or nullptr if the handle is unknown.</returns>
+   ///
+   const TelemetryTopicMetadata* getTopicMetadata(TelemetryTopicHandle handle) const
+   {
+      const TopicDefinition* definition = _findTopic(handle);
+      return definition != nullptr ? &definition->metadata : nullptr;
+   }
+
+   ///
+   /// <summary>
+   /// Returns the derived or explicit topic name for a created topic handle, or nullptr if
+   /// the handle is unknown.
+   /// </summary>
+   /// <param name="handle">Topic handle returned by createTopic().</param>
+   /// <returns>Pointer to the topic name, or nullptr if unknown.</returns>
+   ///
+   const std::string* getTopicName(TelemetryTopicHandle handle) const
+   {
+      const TopicDefinition* definition = _findTopic(handle);
+      return definition != nullptr ? &definition->topic : nullptr;
    }
 
    ///
@@ -1376,46 +1698,25 @@ public:
    /// </summary>
    /// <param name="topic">Nonempty topic name owned by this publisher.</param>
    /// <param name="metadata">Complete attributes; omitted fields clear previous attributes.</param>
+   /// <returns>Opaque handle that can be passed to submit(), isTopicReady(), and removeTopic().</returns>
    ///
-   void createTopic(const char* topic, const TelemetryTopicMetadata& metadata)
+   TelemetryTopicHandle createTopic(const char* topic, const TelemetryTopicMetadata& metadata)
    {
-      ASSERT(_role == Role::DEVICE);
-      ASSERT(topic != nullptr && topic[0] != '\0');
-      ASSERT(metadata.decimals >= -1 && metadata.decimals <= 15);
-      ASSERT(metadata.location.find('/') == std::string::npos);
-      ASSERT(metadata.item.find('/') == std::string::npos);
+      return _createTopic(topic, metadata);
+   }
 
-      TopicDefinition* definition = _findTopic(topic);
-      if (definition == nullptr)
-      {
-         _topicDefinitions.push_back({ topic, metadata });
-         return;
-      }
-      definition->wanted = true;
-      if (definition->state == TopicState::REMOVE_UNSENT || definition->state == TopicState::REMOVE_PENDING || definition->state == TopicState::REMOVE_TIMED_OUT)
-      {
-         definition->metadata = metadata;
-         return;
-      }
-      if (definition->metadata == metadata)
-      {
-         if (definition->state == TopicState::REJECTED)
-         {
-            definition->state = TopicState::UNSENT;
-         }
-         return;
-      }
-
-      definition->metadata = metadata;
-      definition->lastValue.clear();
-      if (definition->state == TopicState::PENDING || definition->state == TopicState::TIMED_OUT)
-      {
-         definition->metadataChanged = true;
-      }
-      else
-      {
-         definition->state = TopicState::UNSENT;
-      }
+   ///
+   /// <summary>
+   /// Derives the canonical topic string from the device's hello defaults (site, location,
+   /// group) plus the supplied metadata, retains the topic definition, and requests approval.
+   /// </summary>
+   /// <param name="metadata">Complete attributes (quantity is required; site/location/group inherit from hello defaults if empty).</param>
+   /// <returns>Opaque handle that can be passed to submit(), isTopicReady(), and removeTopic().</returns>
+   ///
+   TelemetryTopicHandle createTopic(const TelemetryTopicMetadata& metadata)
+   {
+      std::string topic = _resolveTopicName(metadata);
+      return _createTopic(topic.c_str(), metadata);
    }
 
    ///
@@ -1432,8 +1733,35 @@ public:
       TopicDefinition* definition = _findTopic(topic);
       if (definition == nullptr)
       {
-         _topicDefinitions.push_back({ topic, {} });
+         TopicDefinition created;
+         created.topic = topic;
+         created.handleId = _nextTopicId++;
+         _topicDefinitions.push_back(std::move(created));
          definition = &_topicDefinitions.back();
+      }
+      definition->wanted = false;
+      if (definition->state != TopicState::PENDING && definition->state != TopicState::TIMED_OUT &&
+         definition->state != TopicState::REMOVE_PENDING && definition->state != TopicState::REMOVE_TIMED_OUT)
+      {
+         definition->state = TopicState::REMOVE_UNSENT;
+      }
+   }
+
+   ///
+   /// <summary>
+   /// Retires a previously created topic handle and queues its removal from the server.
+   /// </summary>
+   /// <param name="handle">Valid topic handle returned by createTopic().</param>
+   ///
+   void removeTopic(TelemetryTopicHandle handle)
+   {
+      ASSERT(_role == Role::DEVICE);
+      ASSERT(handle.isValid());
+
+      TopicDefinition* definition = _findTopic(handle);
+      if (definition == nullptr)
+      {
+         return;
       }
       definition->wanted = false;
       if (definition->state != TopicState::PENDING && definition->state != TopicState::TIMED_OUT &&
@@ -1455,6 +1783,19 @@ public:
       ASSERT(topic != nullptr && topic[0] != '\0');
 
       TopicDefinition* definition = _findTopic(topic);
+      return isReady() && definition != nullptr && definition->wanted && definition->state == TopicState::APPROVED;
+   }
+
+   ///
+   /// <summary>
+   /// Reports whether a topic handle's current definition is approved on this connection.
+   /// </summary>
+   /// <param name="handle">Topic handle returned by createTopic().</param>
+   /// <returns>True only after a successful topicAck for the current metadata.</returns>
+   ///
+   bool isTopicReady(TelemetryTopicHandle handle)
+   {
+      TopicDefinition* definition = _findTopic(handle);
       return isReady() && definition != nullptr && definition->wanted && definition->state == TopicState::APPROVED;
    }
 
@@ -1537,53 +1878,30 @@ public:
          return false;
       }
 
-      TopicDefinition* definition = _findTopic(topic);
-      ASSERT(definition != nullptr);
+      return _submitDefinition(_findTopic(topic), value);
+   }
 
-      if (!isReady() || !definition->wanted || definition->state != TopicState::APPROVED || std::isnan(value))
+   ///
+   /// <summary>
+   /// Submits an unrounded numeric sample for a previously created topic handle after topic
+   /// approval. Insignificant changes are suppressed using metadata precision until
+   /// republishIntervalS elapses.
+   /// </summary>
+   /// <param name="handle">Valid topic handle returned by createTopic().</param>
+   /// <param name="value">Sample value; NAN indicates an unavailable reading.</param>
+   /// <returns>True if sent; false if disabled, unavailable, unchanged, disconnected, or unapproved.</returns>
+   ///
+   bool submit(TelemetryTopicHandle handle, double value)
+   {
+      ASSERT(_role == Role::DEVICE);
+      ASSERT(handle.isValid());
+
+      if (!_publishingEnabled)
       {
          return false;
       }
-      if (!std::isfinite(value))
-      {
-         _reportTopicError(std::string("Nonfinite sample for topic: ") + topic);
-         return false;
-      }
 
-      const int8_t decimals = definition->metadata.decimals;
-      String formatted = decimals >= 0 ? String(value, static_cast<unsigned int>(decimals)) : String();
-      const bool unchanged = decimals >= 0 ? definition->lastValue == formatted.c_str() : definition->lastSample == value;
-      int64_t now = esp_timer_get_time();
-      if (definition->hasSubmitted && unchanged)
-      {
-         if (_config.republishIntervalS == 0 || (now - definition->micros) < _config.republishIntervalS * 1000000LL)
-         {
-            return false;
-         }
-      }
-
-      JsonDocument doc;
-      doc["type"] = "sample";
-      doc["topic"] = topic;
-      doc["value"] = value;
-      doc["dt"] = definition->hasSubmitted ? now - definition->micros : 0;
-
-      std::string json;
-      serializeJson(doc, json);
-      if (!_webSocket.sendTXT(json.c_str()))
-      {
-         _reportTopicError(std::string("Could not send sample for topic: ") + topic);
-         return false;
-      }
-
-      definition->micros = now;
-      definition->lastValue = formatted.c_str();
-      definition->lastSample = value;
-      definition->hasSubmitted = true;
-      _rate.tick();
-      DeviceHealth::telemetryRate = _rate.get(TELEMETRY_RATE_WINDOW_S);
-      DeviceHealth::telemetryRateMs = millis();
-      return true;
+      return _submitDefinition(_findTopic(handle), value);
    }
 
    ///
@@ -1662,6 +1980,29 @@ public:
       }
 
       return {};
+   }
+
+   ///
+   /// <summary>
+   /// Gets handles for all active (wanted) publisher topics registered on this client.
+   /// </summary>
+   /// <returns>Vector of active topic handles.</returns>
+   ///
+   std::vector<TelemetryTopicHandle> getTopicHandles() const
+   {
+      std::vector<TelemetryTopicHandle> handles;
+      if (_role == Role::DEVICE)
+      {
+         handles.reserve(_topicDefinitions.size());
+         for (const TopicDefinition& definition : _topicDefinitions)
+         {
+            if (definition.wanted)
+            {
+               handles.push_back({ definition.handleId });
+            }
+         }
+      }
+      return handles;
    }
 
    ///
@@ -1775,6 +2116,20 @@ private:
       }
    }
 
+   static std::string _resolvePrimaryTopic(const TelemetryConfig& config)
+   {
+      if (config.topic != nullptr && config.topic[0] != '\0')
+      {
+         return config.topic;
+      }
+      if (config.quantity != nullptr && config.quantity[0] != '\0' &&
+         config.group != nullptr && config.group[0] != '\0')
+      {
+         return buildTelemetryTopic(config.site, config.group, config.location, config.quantity, config.item);
+      }
+      return "";
+   }
+
 public:
    ///
    /// <summary>
@@ -1812,15 +2167,78 @@ public:
 
    ///
    /// <summary>
-   /// Initializes a new instance of the TelemetryPublisher class that publishes to config.topic.
+   /// Initializes a new instance of the TelemetryPublisher class. Uses config.topic if set,
+   /// otherwise derives the canonical topic automatically from config.site, config.group,
+   /// config.location, config.item, and config.quantity.
    /// </summary>
-   /// <param name="config">Telemetry settings, with topic set.</param>
+   /// <param name="config">Telemetry settings with either topic or structured group/quantity set.</param>
    /// <param name="status">Status indicator used by the default event handler, if no handler is supplied.</param>
    /// <param name="handler">Event handler for connection lifecycle events, or nullptr to use a default handler.</param>
    ///
    explicit TelemetryPublisher(const TelemetryConfig& config, IStatus* status = nullptr, TelemetryEventHandler* handler = nullptr)
-      : TelemetryPublisher(config.topic, config, status, handler)
+      : TelemetryPublisher(_resolvePrimaryTopic(config), config, status, handler)
    {
+   }
+
+   ///
+   /// <summary>
+   /// Returns the opaque handle for the current primary topic, or an invalid handle if no
+   /// primary topic is set.
+   /// </summary>
+   /// <returns>Handle for the primary topic, or invalid handle.</returns>
+   ///
+   TelemetryTopicHandle getPrimaryTopicHandle() const
+   {
+      if (getTopic().empty())
+      {
+         return {};
+      }
+      for (TelemetryTopicHandle handle : getTopicHandles())
+      {
+         const std::string* name = getTopicName(handle);
+         if (name != nullptr && *name == getTopic())
+         {
+            return handle;
+         }
+      }
+      return {};
+   }
+
+   ///
+   /// <summary>
+   /// Selects an already-created topic handle as the primary topic (or clears the primary
+   /// topic when given an invalid handle).
+   /// </summary>
+   /// <param name="handle">Topic handle returned by createTopic(), or invalid handle to clear.</param>
+   ///
+   void setPrimaryTopic(TelemetryTopicHandle handle)
+   {
+      if (!handle.isValid())
+      {
+         setTopic("");
+         return;
+      }
+
+      const std::string* name = getTopicName(handle);
+      const TelemetryTopicMetadata* metadata = getTopicMetadata(handle);
+      ASSERT(name != nullptr && metadata != nullptr);
+
+      setTopic(*name, *metadata);
+   }
+
+   ///
+   /// <summary>
+   /// Submits an unrounded numeric sample to the primary topic immediately (bypassing the
+   /// setValue() rate-cap queue).
+   /// </summary>
+   /// <param name="value">Sample value; NAN indicates an unavailable reading.</param>
+   /// <returns>True if sent; false if disabled, unavailable, unchanged, disconnected, or unapproved.</returns>
+   ///
+   bool submitPrimary(double value)
+   {
+      ASSERT(!getTopic().empty());
+
+      return submit(getTopic().c_str(), value);
    }
 
    ///
@@ -1839,6 +2257,31 @@ public:
       TelemetryClient::setTopic(topic);
       _pendingNew = false;
       _hasPublished = false;
+      if (!topic.empty())
+      {
+         createTopic(topic.c_str(), _primaryMetadata);
+      }
+   }
+
+   ///
+   /// <summary>
+   /// Selects and creates the primary topic using explicit structured metadata (or clears
+   /// the primary topic when empty), updating the stored primary metadata so subsequent
+   /// primary-topic operations preserve it. Discards any queued value if the topic changed.
+   /// </summary>
+   /// <param name="topic">Primary topic name, or empty to clear the primary topic.</param>
+   /// <param name="metadata">Structured metadata for the primary topic.</param>
+   ///
+   void setTopic(const std::string& topic, const TelemetryTopicMetadata& metadata)
+   {
+      bool topicChanged = getTopic() != topic;
+      _primaryMetadata = metadata;
+      if (topicChanged)
+      {
+         TelemetryClient::setTopic(topic);
+         _pendingNew = false;
+         _hasPublished = false;
+      }
       if (!topic.empty())
       {
          createTopic(topic.c_str(), _primaryMetadata);

@@ -28,6 +28,8 @@
 #include <cmath>
 #include <sstream>
 #include <string>
+#include <strings.h>
+#include <vector>
 
 #include <HTTPClient.h>
 
@@ -100,8 +102,9 @@ struct LineState
    int16_t dirtyBottom = 0;
 };
 
-constexpr auto LEFT_TELEMETRY_TOPIC = "Gate/Left";
-constexpr auto RIGHT_TELEMETRY_TOPIC = "Gate/Right";
+constexpr auto GATE_SITE = "Bragg";
+constexpr auto LEFT_LOCATION = "Left";
+constexpr auto RIGHT_LOCATION = "Right";
 
 constexpr auto GATE_OPENER_HOST = "gate.home";
 constexpr uint16_t GATE_OPENER_PORT = 80;
@@ -1531,8 +1534,8 @@ public:
 
    ///
    /// <summary>
-   /// Called when the telemetry connection is started; initializes gate line geometry and
-   /// subscribes to both gate topics on the first connection.
+   /// Called when the telemetry connection is started; initializes gate line geometry on
+   /// the first connection.
    /// </summary>
    ///
    void onStarted() override
@@ -1553,10 +1556,6 @@ public:
       lineLength = (rightLine.startX - leftLine.startX) / 2;
       gateOriginY = sketch.arduino.height() - 1 - GATE_ORIGIN_MARGIN;
       gateOriginRadius = (int16_t)lround(GATE_ORIGIN_RADIUS_REFERENCE * (float)sketch.arduino.width() / GATE_ORIGIN_RADIUS_REFERENCE_WIDTH);
-
-      // Subscribe to the right gate topic on the same connection. Only done once
-      // (guarded by _initialized above); later reconnects reuse the updated topic list.
-      sketch.getClient()->setTopics({ LEFT_TELEMETRY_TOPIC, RIGHT_TELEMETRY_TOPIC });
    }
 };
 
@@ -1806,17 +1805,18 @@ void setup()
    DeviceServerClient::onCommand(onSoundCommand, SOUND_COMMANDS.data(), NUM_SOUND_COMMANDS);
 #endif
 
-   TelemetrySubscriber* client = sketch.beginTelemetry(LEFT_TELEMETRY_TOPIC, &telemetryHandler);
-   client->onSample([](const std::string& topic, double value, int64_t dtMicros)
+   TelemetrySubscriber* client = sketch.beginTelemetry(TelemetryTopicFilter{
+      .site = GATE_SITE,
+      .group = TelemetryGroups::GATE,
+      .quantity = TelemetryQuantities::ANGLE,
+   }, &telemetryHandler);
+   client->onSample(TelemetryTopicFilter{ .location = LEFT_LOCATION }, [](double value, int64_t)
    {
-      if (topic == LEFT_TELEMETRY_TOPIC)
-      {
-         leftValue = (float)value;
-      }
-      else if (topic == RIGHT_TELEMETRY_TOPIC)
-      {
-         rightValue = (float)value;
-      }
+      leftValue = static_cast<float>(value);
+   });
+   client->onSample(TelemetryTopicFilter{ .location = RIGHT_LOCATION }, [](double value, int64_t)
+   {
+      rightValue = static_cast<float>(value);
    });
 
    sketch.completeInitialization();

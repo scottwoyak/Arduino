@@ -5,8 +5,10 @@
 // live readings over a WebSocket telemetry connection, while also uploading a
 // rolling-averaged CPU temperature reading to InfluxDB on a fixed interval.
 //
-// The site is always "Bragg", but there are two gate locations: Left and Right. See
-// PublisherSketch.h for the shared init/loop sequence, site selection, and InfluxDB behavior.
+// The site is "Bragg" (or "Test" for bench testing), with two gate locations: Left and
+// Right. The canonical telemetry topic (<Site>/Gate/<Location>/Angle) is derived from the
+// resolved site/location. See PublisherSketch.h for the shared init/loop sequence, site
+// selection, and InfluxDB behavior.
 //
 // InfluxDB points uploaded (Measurement: Sensors, bucket=<selected>):
 //
@@ -42,14 +44,8 @@ constexpr auto SKETCH_NAME = "Gate_Publisher";
 constexpr InfluxContext INFLUX_PROMPTS[] = {
    { "Telemetry_30_Day", "Bragg", "Left" },
    { "Telemetry_30_Day", "Bragg", "Right" },
-};
-
-// ----------- Telemetry topic selection
-constexpr const char* GATE_TELEMETRY_TOPICS[] = {
-   "Gate/Left",
-   "Gate/Right",
-   "Test/Gate/Left",
-   "Test/Gate/Right",
+   { "Telemetry_30_Day", "Test", "Left" },
+   { "Telemetry_30_Day", "Test", "Right" },
 };
 
 // Uses WaveShare_ESP32_S3_Zero_Sensors's default I2C/RGB status LED/LED pins, which
@@ -207,7 +203,8 @@ InfluxConfig INFLUX_CONFIG = {
 };
 
 TelemetryConfig TELEMETRY_CONFIG = {
-   .prompts = GATE_TELEMETRY_TOPICS,
+   .group = TelemetryGroups::GATE,
+   .quantity = TelemetryQuantities::ANGLE,
    .decimals = ANGLE_DECIMALS,
    .unit = TelemetryUnits::DEGREES,
    .description = "Gate opening angle",

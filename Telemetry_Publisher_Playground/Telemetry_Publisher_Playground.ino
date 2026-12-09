@@ -41,11 +41,6 @@
 const auto VERSION = MakeVersion("1.0");
 constexpr auto SKETCH_NAME = "Telemetry_Publisher_Playground";
 
-// ----------- Telemetry topic
-// Fixed topic; this is a testing sketch with no enclosure, no InfluxDB upload, and no
-// selectable site configuration.
-constexpr auto TELEMETRY_TOPIC = "Test";
-
 // ----------- Test Function Selection
 constexpr const char* TEST_FUNCTION_LABELS[] = { "Const", "Random", "Normal", "Sin", "Wave" };
 constexpr const char* PREF_NAMESPACE = "TelemetryPubPg";
@@ -82,7 +77,7 @@ std::string statusText = "Connecting to WiFi...";
 Color statusColor = Color::BLUE;
 
 // ----------- Server Info (host/topic, selectable live via Encoder A/B)
-StringValue topicValue("##################", TELEMETRY_TOPIC);
+StringValue topicValue("######################", " ");
 StringValue hostValue("##################", " ");
 EnumEditor sourceEditor(TEST_FUNCTION_LABELS, 0, "######");
 constexpr const char* DISPLAY_LABELS[] = { "Off", "On" };
@@ -91,7 +86,10 @@ ScaledStepIntEditor targetEditor(
    MIN_PUBLISH_RATE_PER_SEC, MAX_PUBLISH_RATE_PER_SEC, DEFAULT_PUBLISH_RATE_PER_SEC, "###/s");
 
 TelemetryConfig TELEMETRY_CONFIG = {
-   .topic = TELEMETRY_TOPIC,
+   .site = "Test",
+   .location = "Bench",
+   .group = TelemetryGroups::SYSTEM,
+   .quantity = TelemetryQuantities::TEST,
    .decimals = 3,
    .description = "Generated mock sensor test value",
    .maxPublishRatePerSec = MAX_PUBLISH_RATE_PER_SEC,
@@ -309,6 +307,7 @@ void setup()
 
    valueSeries->pointSize = VALUE_SERIES_POINT_SIZE;
 
+   topicValue.set(sketch.telemetryTopic());
    hostValue.set(DeviceServerClient::getHost().c_str());
    sketch.completeInitialization();
 

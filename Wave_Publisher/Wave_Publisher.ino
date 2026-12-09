@@ -20,9 +20,9 @@
 // - Checks for a firmware update periodically.
 //
 // The telemetry topic selection (WAVE_TELEMETRY_TOPICS) doubles as the sensor type
-// selection: Waves/Ultrasonic uses the ultrasonic sensor, Waves/Pressure uses the
-// MS5837 pressure sensor. The InfluxDB site/location is chosen independently from
-// the 2 entries in INFLUX_PROMPTS.
+// selection: Lake/Water/Dock/Ultrasonic/WaterLevel uses the ultrasonic sensor,
+// Lake/Water/Dock/Pressure/WaterLevel uses the MS5837 pressure sensor. The InfluxDB
+// site/location is chosen from INFLUX_PROMPTS.
 // See PublisherSketch.h for the shared init/loop sequence, site selection, and InfluxDB
 // behavior.
 //
@@ -78,8 +78,12 @@ constexpr InfluxContext INFLUX_PROMPTS[] = {
 
 // ----------- Telemetry topic selection; also determines which physical depth sensor
 // is used (see the sensor init lambda in setup()).
-constexpr auto TOPIC_ULTRASONIC = "Waves/Ultrasonic";
-constexpr auto TOPIC_PRESSURE = "Waves/Pressure";
+constexpr auto ITEM_ULTRASONIC = "Ultrasonic";
+constexpr auto ITEM_PRESSURE = "Pressure";
+constexpr auto TOPIC_ULTRASONIC = "Lake/Water/Dock/Ultrasonic/WaterLevel";
+constexpr auto TOPIC_PRESSURE = "Lake/Water/Dock/Pressure/WaterLevel";
+constexpr auto LEGACY_TOPIC_ULTRASONIC = "Waves/Ultrasonic";
+constexpr auto LEGACY_TOPIC_PRESSURE = "Waves/Pressure";
 
 constexpr const char* WAVE_TELEMETRY_TOPICS[] = {
    TOPIC_ULTRASONIC,
@@ -113,6 +117,8 @@ InfluxConfig INFLUX_CONFIG = {
 
 TelemetryConfig TELEMETRY_CONFIG = {
    .prompts = WAVE_TELEMETRY_TOPICS,
+   .group = TelemetryGroups::WATER,
+   .quantity = TelemetryQuantities::WATER_LEVEL,
    .decimals = 1,
    .unit = TelemetryUnits::CENTIMETERS,
    .description = "Water depth measured by the selected sensor",
@@ -159,19 +165,58 @@ static std::string getReadings()
    return text.str();
 }
 
+///
+/// <summary>
+/// Migrates a legacy saved topic ("Waves/Ultrasonic" or "Waves/Pressure") in NVS to its
+/// canonical structured topic before TopicResolver runs, so OTA updates don't trigger a
+/// first-boot prompt.
+/// </summary>
+///
+static void migrateLegacyTopic()
+{
+   String savedTopic;
+   if (sketch.arduino.preferences.begin(SKETCH_NAME, true))
+   {
+      if (sketch.arduino.preferences.isKey("topic"))
+      {
+         savedTopic = sketch.arduino.preferences.getString("topic");
+      }
+      sketch.arduino.preferences.end();
+   }
+
+   const char* migratedTopic = nullptr;
+   if (savedTopic == LEGACY_TOPIC_ULTRASONIC)
+   {
+      migratedTopic = TOPIC_ULTRASONIC;
+   }
+   else if (savedTopic == LEGACY_TOPIC_PRESSURE)
+   {
+      migratedTopic = TOPIC_PRESSURE;
+   }
+
+   if (migratedTopic != nullptr && sketch.arduino.preferences.begin(SKETCH_NAME, false))
+   {
+      sketch.arduino.preferences.putString("topic", migratedTopic);
+      sketch.arduino.preferences.end();
+   }
+}
+
 void setup()
 {
    sketch.setTopicRequiresRestart(true);
+   sketch.onSiteResolved(migrateLegacyTopic);
 
    // The telemetry topic (and thus the sensor type) is resolved by sketch.begin()
    // before this lambda runs, so only the sensor that's actually wired is constructed.
    sketch.addSensor("Depth Sensor", []() {
       if (strcmp(sketch.telemetryTopic(), TOPIC_ULTRASONIC) == 0)
       {
+         sketch.setTelemetryItem(ITEM_ULTRASONIC);
          depth = new UltrasonicDepthSensor(TRIGGER_PIN, ECHO_PIN);
       }
       else
       {
+         sketch.setTelemetryItem(ITEM_PRESSURE);
          depth = new MS5837DepthSensor();
       }
       return depth->begin();

@@ -11,9 +11,9 @@
 // - activity: percent of the interval where the distance reading was less than
 //   PRESENCE_DISTANCE_MM
 //
-// The raw readings are streamed live over WebSocket telemetry:
-// - Distance/<site>/<location>:
-// - Lux/<site>/<location>:
+// The raw readings are streamed live over WebSocket telemetry with structured metadata:
+// - <Site>/Environment/<Location>/Distance:    Distance to the nearest detected object (mm)
+// - <Site>/Environment/<Location>/Illuminance: Ambient illuminance (lx)
 //
 // Both topics are published over the single PublisherSketch telemetry connection.
 // See PublisherSketch.h for the shared init/loop sequence.
@@ -46,9 +46,6 @@ const auto VERSION = MakeVersion("1.1");
 constexpr auto SKETCH_NAME = "Light_Monitor";
 
 // ----------- Telemetry
-constexpr auto DISTANCE_TOPIC_PREFIX = "Distance";
-constexpr auto LUX_TOPIC_PREFIX = "Lux";
-constexpr size_t MAX_TOPIC_LENGTH = 64;
 constexpr uint8_t LUX_DECIMALS = 1;
 constexpr uint16_t DISTANCE_PUBLISH_INTERVAL_MS = 100;
 constexpr float RECONNECT_LOG_INTERVAL_S = 300.0f;
@@ -78,27 +75,7 @@ TimerSecs uploadTimer(INFLUX_INTERVAL_S);
 InfluxField* luxField = nullptr;
 InfluxField* presenceField = nullptr;
 
-// Topic buffers, filled in once the site and location are known (see onSiteResolved()).
-char distanceTopic[MAX_TOPIC_LENGTH] = "";
-char luxTopic[MAX_TOPIC_LENGTH] = "";
-
-extern PublisherSketch sketch;
-
-///
-/// <summary>
-/// Builds the telemetry topics as "Distance/site/location" and "Lux/site/location".
-/// </summary>
-/// <param name="site">The resolved InfluxDB site.</param>
-///
-void onSiteResolved(const InfluxContext& site)
-{
-   std::string suffix = std::string("/") + site.site + "/" + site.location;
-   strlcpy(distanceTopic, (std::string(DISTANCE_TOPIC_PREFIX) + suffix).c_str(), sizeof(distanceTopic));
-   strlcpy(luxTopic, (std::string(LUX_TOPIC_PREFIX) + suffix).c_str(), sizeof(luxTopic));
-
-   sketch.createTopic(distanceTopic, TelemetryTopicMetadata{ .unit = TelemetryUnits::MILLIMETERS, .description = "Distance to the nearest detected object", .decimals = 0 });
-   sketch.createTopic(luxTopic, TelemetryTopicMetadata{ .unit = TelemetryUnits::LUX, .description = "Ambient illuminance", .decimals = LUX_DECIMALS });
-}
+TelemetryTopicHandle luxTopic;
 
 ///
 /// <summary>
@@ -113,7 +90,8 @@ float readDistance()
 }
 
 TelemetryConfig TELEMETRY_CONFIG = {
-   .topic = distanceTopic,
+   .group = TelemetryGroups::ENVIRONMENT,
+   .quantity = TelemetryQuantities::DISTANCE,
    .decimals = 0,
    .unit = TelemetryUnits::MILLIMETERS,
    .description = "Distance to the nearest detected object",
@@ -212,7 +190,12 @@ void setup()
    });
    sketch.addSensor("VEML7700", []() { return luxSensor.begin(); });
    sketch.setValueSource(readDistance);
-   sketch.onSiteResolved(onSiteResolved);
+   luxTopic = sketch.createTopic(TelemetryTopicMetadata{
+      .quantity = TelemetryQuantities::ILLUMINANCE,
+      .unit = TelemetryUnits::LUX,
+      .description = "Ambient illuminance",
+      .decimals = LUX_DECIMALS,
+   });
    sketch.onReadings(getReadings, "Reports the latest distance, ambient light (lux), and presence state");
 
    sketch.begin();

@@ -112,10 +112,14 @@ private:
 
    struct TopicDefinition
    {
+      uint32_t handleId = 0;
       std::string topic;
       TelemetryTopicMetadata metadata;
    };
    std::vector<TopicDefinition> _pendingTopics;
+   uint32_t _nextPendingTopicId = 1;
+   TelemetryTopicHandle _pendingPrimaryHandle;
+   std::string _derivedPrimaryTopic;
 
        /// <summary>Constructed by begin(), once the telemetry topic has been resolved.</summary>
        TelemetryPublisher* _client = nullptr;
@@ -390,7 +394,10 @@ private:
          _siteResolvedSimpleHandler();
       }
 
-      _topicResolver.resolve(_arduino, _status, forcePrompt);
+      if (_topicResolver.isConfigured())
+      {
+         _topicResolver.resolve(_arduino, _status, forcePrompt);
+      }
    }
 
    ///
@@ -417,7 +424,35 @@ private:
    ///
    void _afterOTASetup() override
    {
-      _client = new TelemetryPublisher(_topicResolver.topic(), _telemetryConfig, _status, _customTelemetryHandler != nullptr ? _customTelemetryHandler : &_telemetryHandler);
+      TelemetryConfig effectiveConfig = _telemetryConfig;
+      if (_site.site != nullptr && _site.site[0] != '\0' && (effectiveConfig.site == nullptr || effectiveConfig.site[0] == '\0'))
+      {
+         effectiveConfig.site = _site.site;
+      }
+      if (_site.location != nullptr && _site.location[0] != '\0' && (effectiveConfig.location == nullptr || effectiveConfig.location[0] == '\0'))
+      {
+         effectiveConfig.location = _site.location;
+      }
+
+      const char* resolvedTopic = _topicResolver.topic();
+      std::string primaryTopic;
+      if (resolvedTopic != nullptr && resolvedTopic[0] != '\0')
+      {
+         primaryTopic = resolvedTopic;
+      }
+      else if (effectiveConfig.quantity != nullptr && effectiveConfig.quantity[0] != '\0' &&
+         effectiveConfig.group != nullptr && effectiveConfig.group[0] != '\0')
+      {
+         _derivedPrimaryTopic = buildTelemetryTopic(
+            effectiveConfig.site,
+            effectiveConfig.group,
+            effectiveConfig.location,
+            effectiveConfig.quantity,
+            effectiveConfig.item);
+         primaryTopic = _derivedPrimaryTopic;
+      }
+
+      _client = new TelemetryPublisher(primaryTopic, effectiveConfig, _status, _customTelemetryHandler != nullptr ? _customTelemetryHandler : &_telemetryHandler);
       if (_site.site != nullptr && _site.site[0] != '\0')
       {
          _client->setSite(_site.site);
@@ -445,9 +480,21 @@ private:
       }
       for (const TopicDefinition& definition : _pendingTopics)
       {
-         _client->createTopic(definition.topic.c_str(), definition.metadata);
+         TelemetryTopicHandle handle = definition.topic.empty()
+            ? _client->_createTopicWithId(definition.handleId, definition.metadata)
+            : _client->_createTopicWithId(definition.handleId, definition.topic.c_str(), definition.metadata);
+         const std::string* name = _client->getTopicName(handle);
+         if (name != nullptr && !_client->getTopic().empty() && *name == _client->getTopic())
+         {
+            _client->setPrimaryTopic(handle);
+         }
       }
       _pendingTopics.clear();
+      if (_pendingPrimaryHandle.isValid())
+      {
+         _client->setPrimaryTopic(_pendingPrimaryHandle);
+         _pendingPrimaryHandle = {};
+      }
       _client->connect(_arduino, _status);
 
       _publisherInstance = this;
@@ -559,6 +606,24 @@ public:
 
    ///
    /// <summary>
+   /// Sets the primary topic's structured item dimension (e.g. "Ultrasonic", "Pressure")
+   /// before the telemetry client is constructed during begin(). Useful when the item is
+   /// determined dynamically after site or topic resolution (e.g. inside an addSensor
+   /// callback).
+   /// </summary>
+   /// <param name="item">Item name (must not be nullptr or contain '/'), or empty to omit.</param>
+   ///
+   void setTelemetryItem(const char* item)
+   {
+      ASSERT(item != nullptr);
+      ASSERT(strchr(item, '/') == nullptr);
+      ASSERT(_client == nullptr);
+
+      _telemetryConfig.item = item;
+   }
+
+   ///
+   /// <summary>
    /// Registers a function called during begin() once the Influx site/location has been
    /// resolved, before the telemetry topic is read. Lets a sketch build its telemetry
    /// topic (e.g. into the buffer TelemetryConfig::topic points to) from the site.
@@ -628,8 +693,9 @@ public:
    /// </summary>
    /// <param name="topic">Nonempty topic name.</param>
    /// <param name="metadata">Complete topic attributes; omitted attributes are cleared.</param>
+   /// <returns>Opaque handle that can be passed to submit() and removeTopic().</returns>
    ///
-   void createTopic(const char* topic, const TelemetryTopicMetadata& metadata)
+   TelemetryTopicHandle createTopic(const char* topic, const TelemetryTopicMetadata& metadata)
    {
       ASSERT(topic != nullptr && topic[0] != '\0');
       ASSERT(metadata.decimals >= -1 && metadata.decimals <= 15);
@@ -638,8 +704,7 @@ public:
 
       if (_client != nullptr)
       {
-         _client->createTopic(topic, metadata);
-         return;
+         return _client->createTopic(topic, metadata);
       }
 
       for (TopicDefinition& definition : _pendingTopics)
@@ -647,10 +712,71 @@ public:
          if (definition.topic == topic)
          {
             definition.metadata = metadata;
-            return;
+            return { definition.handleId };
          }
       }
-      _pendingTopics.push_back({ topic, metadata });
+      uint32_t id = _nextPendingTopicId++;
+      _pendingTopics.push_back({ id, topic, metadata });
+      return { id };
+   }
+
+   ///
+   /// <summary>
+   /// Creates or updates a topic using only structured metadata; the canonical topic string
+   /// is derived automatically from the resolved site, location, default group, and metadata.
+   /// May be called in setup() before begin() (even before site/location are resolved) or at
+   /// runtime after begin().
+   /// </summary>
+   /// <param name="metadata">Complete topic attributes (quantity is required; site, location, and group inherit from the sketch if empty).</param>
+   /// <returns>Opaque handle that can be passed to submit() and removeTopic().</returns>
+   ///
+   TelemetryTopicHandle createTopic(const TelemetryTopicMetadata& metadata)
+   {
+      ASSERT(!metadata.quantity.empty());
+      ASSERT(metadata.decimals >= -1 && metadata.decimals <= 15);
+      ASSERT(metadata.location.find('/') == std::string::npos);
+      ASSERT(metadata.item.find('/') == std::string::npos);
+
+      if (_client != nullptr)
+      {
+         return _client->createTopic(metadata);
+      }
+
+      for (TopicDefinition& definition : _pendingTopics)
+      {
+         if (definition.topic.empty() &&
+            definition.metadata.site == metadata.site &&
+            definition.metadata.location == metadata.location &&
+            definition.metadata.item == metadata.item &&
+            definition.metadata.group == metadata.group &&
+            definition.metadata.quantity == metadata.quantity)
+         {
+            definition.metadata = metadata;
+            return { definition.handleId };
+         }
+      }
+      uint32_t id = _nextPendingTopicId++;
+      _pendingTopics.push_back({ id, "", metadata });
+      return { id };
+   }
+
+   ///
+   /// <summary>
+   /// Sets the primary telemetry topic (used by setValueSource()) from a topic handle
+   /// returned by createTopic(), or clears it when given an invalid handle. May be called
+   /// before or after begin().
+   /// </summary>
+   /// <param name="handle">Topic handle returned by createTopic(), or invalid handle to clear.</param>
+   ///
+   void setPrimaryTopic(TelemetryTopicHandle handle)
+   {
+      if (_client != nullptr)
+      {
+         _client->setPrimaryTopic(handle);
+         return;
+      }
+
+      _pendingPrimaryHandle = handle;
    }
 
    ///
@@ -667,6 +793,35 @@ public:
       ASSERT(_client != nullptr);
 
       return _client->submit(topic, value);
+   }
+
+   ///
+   /// <summary>
+   /// Submits a numeric sample for a previously created topic handle. Samples are sent only
+   /// after the server approves that topic on the current connection.
+   /// </summary>
+   /// <param name="handle">Valid handle returned by createTopic().</param>
+   /// <param name="value">Sample value; NAN indicates an unavailable reading.</param>
+   /// <returns>True if sent; false if unavailable, unchanged, disconnected, or unapproved.</returns>
+   ///
+   bool submit(TelemetryTopicHandle handle, double value)
+   {
+      ASSERT(_client != nullptr);
+
+      return _client->submit(handle, value);
+   }
+
+   ///
+   /// <summary>
+   /// Retires a previously created topic handle and queues its removal from the server.
+   /// </summary>
+   /// <param name="handle">Valid handle returned by createTopic().</param>
+   ///
+   void removeTopic(TelemetryTopicHandle handle)
+   {
+      ASSERT(_client != nullptr);
+
+      _client->removeTopic(handle);
    }
 
    ///
@@ -697,11 +852,20 @@ public:
    }
 
    ///
-   /// <summary>Returns the resolved telemetry topic (only valid after begin() returns).</summary>
+   /// <summary>Returns the resolved or derived primary telemetry topic (only valid after begin() returns).</summary>
    ///
    const char* telemetryTopic() const
    {
-      return _topicResolver.topic();
+      if (_client != nullptr && !_client->getTopic().empty())
+      {
+         return _client->getTopic().c_str();
+      }
+      const char* resolved = _topicResolver.topic();
+      if (resolved != nullptr && resolved[0] != '\0')
+      {
+         return resolved;
+      }
+      return !_derivedPrimaryTopic.empty() ? _derivedPrimaryTopic.c_str() : resolved;
    }
 
    ///

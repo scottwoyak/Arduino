@@ -38,7 +38,8 @@
 // - Display: centered temperature (###.## F) and humidity (##.#%) at text size 4 (or all
 //   4 values in a table while buttonA is held); site/location and version shown at small
 //   size in the bottom-left and bottom-right corners.
-// - Telemetry: publishes the time-averaged temperature to Temperature/site/location,
+// - Telemetry: publishes the time-averaged temperature to
+//   <Site>/Climate/<Location>/Temperature with structured taxonomy metadata,
 //   using the site and location resolved during startup.
 // - Serial: sensor type printed during initialization; the resolved (or
 //   prompted-for) bucket/site/location printed during startup.

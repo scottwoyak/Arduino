@@ -2,9 +2,10 @@
 // Wave Viewer
 //
 // Subscribes to live wave-height telemetry over a WebSocket connection and renders a
-// smoothed rolling bar chart on the display. The telemetry topic (Waves/Ultrasonic or
-// Waves/Pressure, matching Wave_Publisher's sensor-selected topics) is prompted for at
-// startup and remembered.
+// smoothed rolling bar chart on the display. The telemetry topic
+// (Lake/Water/Dock/Ultrasonic/WaterLevel or Lake/Water/Dock/Pressure/WaterLevel,
+// matching Wave_Publisher's sensor-selected topics) is prompted for at startup and
+// remembered, and subscribed via structured metadata filter.
 //
 // The layout is computed at runtime from the display's dimensions, so the sketch runs on
 // any display size, e.g. the Hosyond ESP32-S3 4" 480x320 display (Viewer board, the
@@ -21,16 +22,27 @@
 
 // Declares which extra VLW font sizes this sketch actually uses (4 - see
 // TEXT_SIZE/MAX_HEADER_TEXT_SIZE below; 2 and 3 are always included regardless, see
-// ArduinoWithDisplay.h).
+// ArduinoWithDisplay.h). TEXT_SIZES_CUSTOM keeps non-Feather boards (e.g. Hosyond) from
+// pulling in all unused sizes so the firmware fits in a min_spiffs OTA partition.
+#define TEXT_SIZES_CUSTOM
 #define TEXT_SIZE_4
 
 #include <string>
+#include <vector>
 
-constexpr const char* TELEMETRY_TOPICS[] = { "Waves/Ultrasonic", "Waves/Pressure" };
+constexpr auto ITEM_ULTRASONIC = "Ultrasonic";
+constexpr auto ITEM_PRESSURE = "Pressure";
+constexpr auto TOPIC_ULTRASONIC = "Lake/Water/Dock/Ultrasonic/WaterLevel";
+constexpr auto TOPIC_PRESSURE = "Lake/Water/Dock/Pressure/WaterLevel";
+constexpr auto LEGACY_TOPIC_ULTRASONIC = "Waves/Ultrasonic";
+constexpr auto LEGACY_TOPIC_PRESSURE = "Waves/Pressure";
+
+constexpr const char* TELEMETRY_TOPICS[] = { TOPIC_ULTRASONIC, TOPIC_PRESSURE };
 constexpr auto PREFERENCES_NAMESPACE = "WaveViewer";
 
 // Selected at startup via prompt in setup().
 std::string telemetryTopic;
+std::string headerTitle;
 
 #include <iomanip>
 #include <sstream>
@@ -157,11 +169,11 @@ void initLayout()
    uint16_t displayWidth = sketch.arduino.width();
    uint16_t displayHeight = sketch.arduino.height();
 
-   // use the largest header size where the topic still fits on a single line
+   // use the largest header size where the header title still fits on a single line
    headerTextSize = MIN_HEADER_TEXT_SIZE;
    for (uint8_t size = MAX_HEADER_TEXT_SIZE; size > MIN_HEADER_TEXT_SIZE; size--)
    {
-      if (sketch.arduino.charW(size) * telemetryTopic.length() <= displayWidth)
+      if (sketch.arduino.charW(size) * headerTitle.length() <= displayWidth)
       {
          headerTextSize = size;
          break;
@@ -176,14 +188,14 @@ void initLayout()
 
 ///
 /// <summary>
-/// Draws the sketch's title header (the telemetry topic) at the top of the display.
+/// Draws the sketch's title header at the top of the display.
 /// </summary>
 ///
 void displayHeader()
 {
    sketch.arduino.setCursor(0, 0);
    sketch.arduino.setTextSize(headerTextSize);
-   sketch.arduino.println(telemetryTopic, Color::HEADING);
+   sketch.arduino.println(headerTitle, Color::HEADING);
 }
 
 ///
@@ -220,20 +232,65 @@ public:
 
 WaveTelemetryHandler telemetryHandler(sketch.getStatus());
 
+///
+/// <summary>
+/// Migrates a legacy saved topic ("Waves/Ultrasonic" or "Waves/Pressure") in NVS to its
+/// canonical structured topic before resolveTopic() runs, so OTA updates don't trigger a
+/// first-boot prompt.
+/// </summary>
+///
+static void migrateLegacyTopic()
+{
+   String savedTopic;
+   if (sketch.arduino.preferences.begin(PREFERENCES_NAMESPACE, true))
+   {
+      if (sketch.arduino.preferences.isKey("topic"))
+      {
+         savedTopic = sketch.arduino.preferences.getString("topic");
+      }
+      sketch.arduino.preferences.end();
+   }
+
+   const char* migratedTopic = nullptr;
+   if (savedTopic == LEGACY_TOPIC_ULTRASONIC)
+   {
+      migratedTopic = TOPIC_ULTRASONIC;
+   }
+   else if (savedTopic == LEGACY_TOPIC_PRESSURE)
+   {
+      migratedTopic = TOPIC_PRESSURE;
+   }
+
+   if (migratedTopic != nullptr && sketch.arduino.preferences.begin(PREFERENCES_NAMESPACE, false))
+   {
+      sketch.arduino.preferences.putString("topic", migratedTopic);
+      sketch.arduino.preferences.end();
+   }
+}
+
 void setup()
 {
    SerialX::begin();
 
    sketch.beginBanner();
 
-   initLayout();
-
+   migrateLegacyTopic();
    telemetryTopic = sketch.resolveTopic();
+   const char* selectedItem = telemetryTopic == TOPIC_ULTRASONIC ? ITEM_ULTRASONIC : ITEM_PRESSURE;
+   headerTitle = std::string("Waves/") + selectedItem;
+
+   initLayout();
 
    sketch.beginConnect();
 
-   sketch.beginTelemetry(&telemetryHandler);
-   sketch.getClient()->onSample([](const std::string& topic, double value, int64_t dtMicros)
+   sketch.beginTelemetry(TelemetryTopicFilter{
+      .site = "Lake",
+      .location = "Dock",
+      .item = selectedItem,
+      .group = TelemetryGroups::WATER,
+      .quantity = TelemetryQuantities::WATER_LEVEL,
+   }, &telemetryHandler);
+   sketch.getClient()->onSample([](double, int64_t dtMicros)
    {
       lastSampleDtMicros = dtMicros;
    });

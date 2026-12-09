@@ -5,7 +5,8 @@
 // telemetry connection, while also uploading rolling-averaged enclosure temperature/
 // humidity and a point-in-time CPU temperature reading to InfluxDB on a fixed interval.
 //
-// The telemetry topic / InfluxDB site/location is one of the 3 entries in WIND_SITES.
+// The site/location is chosen from INFLUX_PROMPTS and used for both InfluxDB and the
+// canonical structured telemetry topic ("<Site>/Weather/<Location>/WindSpeed").
 // See PublisherSketch.h for the shared init/loop sequence, site selection, and InfluxDB
 // behavior.
 //
@@ -41,17 +42,11 @@
 const auto VERSION = MakeVersion("1.3");
 constexpr auto SKETCH_NAME = "Wind_Publisher";
 
-// ----------- InfluxDB site selection
+// ----------- InfluxDB / Telemetry site selection
 constexpr InfluxContext INFLUX_PROMPTS[] = {
    { "Telemetry_30_Day", "Lake", "Dock" },
    { "Telemetry_30_Day", "Bragg", "Studio" },
-};
-
-// ----------- Telemetry topic selection
-constexpr const char* WIND_TELEMETRY_TOPICS[] = {
-   "Wind/Lake",
-   "Wind/Bragg",
-   "Wind/Test",
+   { "Telemetry_30_Day", "Test", "Bench" },
 };
 
 // ----------- Wind sensor pins
@@ -70,7 +65,8 @@ InfluxConfig INFLUX_CONFIG = {
 constexpr uint16_t TELEMETRY_PUBLISH_INTERVAL_MS = 1000 / 20;
 
 TelemetryConfig TELEMETRY_CONFIG = {
-   .prompts = WIND_TELEMETRY_TOPICS,
+   .group = TelemetryGroups::WEATHER,
+   .quantity = TelemetryQuantities::WIND_SPEED,
    .unit = TelemetryUnits::MILES_PER_HOUR,
    .description = "Wind speed",
    .publishIntervalMs = TELEMETRY_PUBLISH_INTERVAL_MS,

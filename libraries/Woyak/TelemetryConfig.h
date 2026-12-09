@@ -1,13 +1,50 @@
 #pragma once
 
+#include <array>
+#include <cctype>
 #include <span>
 #include <stdint.h>
 #include <string>
+#include <string_view>
 
 #include "TelemetryEndpoint.h"
 #include "TelemetryTaxonomy.h"
 #include "TelemetryUnits.h"
+#include "Util.h"
 #include "WiFiSettings.h"
+
+///
+/// <summary>
+/// Opaque handle identifying a publisher topic created via TelemetryClient or
+/// PublisherSketch, allowing sketches to submit samples and remove topics without
+/// constructing or storing canonical topic strings.
+/// </summary>
+///
+struct TelemetryTopicHandle
+{
+   uint32_t id = 0;
+
+   ///
+   /// <summary>
+   /// Reports whether this handle refers to a created topic.
+   /// </summary>
+   /// <returns>True if valid (non-zero id); otherwise false.</returns>
+   ///
+   bool isValid() const
+   {
+      return id != 0;
+   }
+
+   bool operator==(const TelemetryTopicHandle& other) const
+   {
+      return id == other.id;
+   }
+
+   bool operator!=(const TelemetryTopicHandle& other) const
+   {
+      return id != other.id;
+   }
+};
 
 ///
 /// <summary>
@@ -45,9 +82,9 @@ struct TelemetryTopicMetadata
 
 ///
 /// <summary>
-/// Metadata filter used by subscriber clients in hello/subscribe frames. All non-empty
-/// fields within a single filter are ANDed (case-insensitive); multiple filters and topic
-/// patterns are ORed.
+/// Metadata filter used by subscriber clients in hello/subscribe frames and local
+/// per-filter sample callbacks. All non-empty fields within a single filter are ANDed
+/// (case-insensitive); multiple filters and topic patterns are ORed.
 /// </summary>
 ///
 struct TelemetryTopicFilter
@@ -58,7 +95,105 @@ struct TelemetryTopicFilter
    std::string group;
    std::string quantity;
    std::string unit;
+
+   ///
+   /// <summary>
+   /// Tests whether the given topic metadata matches every non-empty field in this filter
+   /// (case-insensitive ASCII comparison, matching TelemetryServer's filter semantics).
+   /// </summary>
+   /// <param name="metadata">Topic metadata to test against this filter.</param>
+   /// <returns>True if all non-empty filter fields match; otherwise false.</returns>
+   ///
+   bool matches(const TelemetryTopicMetadata& metadata) const
+   {
+      auto fieldMatches = [](const std::string& filterValue, const std::string& actualValue) -> bool
+      {
+         if (filterValue.empty())
+         {
+            return true;
+         }
+         if (filterValue.size() != actualValue.size())
+         {
+            return false;
+         }
+         for (size_t i = 0; i < filterValue.size(); i++)
+         {
+            if (std::tolower(static_cast<unsigned char>(filterValue[i])) !=
+               std::tolower(static_cast<unsigned char>(actualValue[i])))
+            {
+               return false;
+            }
+         }
+         return true;
+      };
+
+      return fieldMatches(site, metadata.site) &&
+         fieldMatches(location, metadata.location) &&
+         fieldMatches(item, metadata.item) &&
+         fieldMatches(group, metadata.group) &&
+         fieldMatches(quantity, metadata.quantity) &&
+         fieldMatches(unit, metadata.unit);
+   }
 };
+
+///
+/// <summary>
+/// Parses a canonical structured topic string ("Site/Group/Location/Quantity" or
+/// "Site/Group/Location/Item/Quantity") into a TelemetryTopicMetadata struct as a
+/// fallback when a sample arrives before its server metadata frame.
+/// </summary>
+/// <param name="topic">Slash-delimited topic string to parse.</param>
+/// <param name="out">Destination metadata struct populated on success.</param>
+/// <returns>True if the topic matched the 4- or 5-segment canonical format; otherwise false.</returns>
+///
+inline bool parseCanonicalTelemetryTopic(std::string_view topic, TelemetryTopicMetadata* out)
+{
+   ASSERT(out != nullptr);
+
+   std::array<std::string_view, 5> segments;
+   size_t count = 0;
+   size_t start = 0;
+   while (start <= topic.size())
+   {
+      size_t slash = topic.find('/', start);
+      std::string_view segment = slash == std::string_view::npos
+         ? topic.substr(start)
+         : topic.substr(start, slash - start);
+      if (segment.empty() || count >= 5)
+      {
+         return false;
+      }
+      segments[count++] = segment;
+      if (slash == std::string_view::npos)
+      {
+         break;
+      }
+      start = slash + 1;
+   }
+
+   if (count == 4)
+   {
+      *out = TelemetryTopicMetadata{
+         .site = std::string(segments[0]),
+         .location = std::string(segments[2]),
+         .group = std::string(segments[1]),
+         .quantity = std::string(segments[3]),
+      };
+      return true;
+   }
+   if (count == 5)
+   {
+      *out = TelemetryTopicMetadata{
+         .site = std::string(segments[0]),
+         .location = std::string(segments[2]),
+         .item = std::string(segments[3]),
+         .group = std::string(segments[1]),
+         .quantity = std::string(segments[4]),
+      };
+      return true;
+   }
+   return false;
+}
 
 ///
 /// <summary>

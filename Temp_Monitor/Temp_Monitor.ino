@@ -32,7 +32,8 @@
 // - Runtime InfluxDB post/flush failures are logged to Serial and retried the following cycle.
 //
 // Outputs:
-// - Telemetry: publishes the time-averaged temperature to Temperature/site/location,
+// - Telemetry: publishes the time-averaged temperature to
+//   <Site>/Climate/<Location>/Temperature with structured taxonomy metadata,
 //   using the site and location resolved during startup.
 // - Serial: sensor type printed during initialization; the resolved (or
 //   prompted-for) bucket/site/location printed during startup.

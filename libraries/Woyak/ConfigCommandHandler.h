@@ -175,7 +175,9 @@ protected:
 
          if (_skipBaseLocation)
          {
-            return "Error: use location1, location2, or location3 on this device";
+            return _hasExtraInteractivePrompt()
+               ? "Error: use location1, location2, or location3 on this device"
+               : "Error: this device doesn't support setting location";
          }
 
          if (strcmp(_locationName.c_str(), value.c_str()) == 0)
@@ -407,13 +409,20 @@ protected:
    ///
    void _sendLocationPrompt()
    {
-      if (_skipBaseLocation && _hasExtraInteractivePrompt())
+      if (_skipBaseLocation)
       {
          if (!_pendingSiteSelection.isEmpty())
          {
             _applyInteractiveConfig("site", _pendingSiteSelection.c_str());
          }
-         _sendExtraPrompt();
+         if (_hasExtraInteractivePrompt())
+         {
+            _sendExtraPrompt();
+         }
+         else
+         {
+            _finishInteractiveConfig();
+         }
          return;
       }
 

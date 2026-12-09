@@ -96,7 +96,6 @@ Rect16 barRects[NUM_BARS] = {};
 uint16_t barCenters[NUM_BARS] = {};
 uint16_t valueY = 0;
 uint16_t labelY = 0;
-std::string telemetryTopics[NUM_BARS];
 DisplayValue* valueFields[NUM_BARS] = {};
 
 ///
@@ -294,7 +293,6 @@ void setup()
    filters.reserve(NUM_BARS);
    for (uint8_t i = 0; i < NUM_BARS; i++)
    {
-      telemetryTopics[i] = buildTelemetryTopic(sketch.site().c_str(), TelemetryGroups::AIR_QUALITY, sketch.location().c_str(), TOPIC_QUANTITIES[i]);
       filters.push_back(TelemetryTopicFilter{
          .site = sketch.site().c_str(),
          .location = sketch.location().c_str(),
@@ -306,23 +304,13 @@ void setup()
    sketch.beginConnect();
 
    sketch.beginTelemetry(filters, &telemetryHandler);
-   sketch.getClient()->onSample([](const std::string& topic, double value, int64_t dtMicros)
+   for (uint8_t i = 0; i < NUM_BARS; i++)
    {
-      (void)dtMicros;
-
-      const TelemetryTopicMetadata* metadata = sketch.getClient()->getTopicMetadata(topic);
-      for (uint8_t i = 0; i < NUM_BARS; i++)
+      sketch.getClient()->onSample(TelemetryTopicFilter{ .quantity = TOPIC_QUANTITIES[i] }, [i](double value, int64_t)
       {
-         bool matched = (metadata != nullptr && !metadata->quantity.empty())
-            ? (strcasecmp(metadata->quantity.c_str(), TOPIC_QUANTITIES[i]) == 0)
-            : (topic == telemetryTopics[i]);
-         if (matched)
-         {
-            values[i] = static_cast<float>(value);
-            break;
-         }
-      }
-   });
+         values[i] = static_cast<float>(value);
+      });
+   }
 
    delay(1000);
 
