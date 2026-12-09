@@ -418,6 +418,14 @@ private:
    void _afterOTASetup() override
    {
       _client = new TelemetryPublisher(_topicResolver.topic(), _telemetryConfig, _status, _customTelemetryHandler != nullptr ? _customTelemetryHandler : &_telemetryHandler);
+      if (_site.site != nullptr && _site.site[0] != '\0')
+      {
+         _client->setSite(_site.site);
+      }
+      if (_site.location != nullptr && _site.location[0] != '\0')
+      {
+         _client->setLocation(_site.location);
+      }
       _client->setPublishingEnabled(_telemetryEnabled);
       if (_topicRequiresRestart)
       {
@@ -625,6 +633,8 @@ public:
    {
       ASSERT(topic != nullptr && topic[0] != '\0');
       ASSERT(metadata.decimals >= -1 && metadata.decimals <= 15);
+      ASSERT(metadata.location.find('/') == std::string::npos);
+      ASSERT(metadata.item.find('/') == std::string::npos);
 
       if (_client != nullptr)
       {
@@ -704,5 +714,9 @@ public:
    {
       ConfigCommandHandler::setLocation(location);
       _site.location = _locationName.c_str();
+      if (_client != nullptr)
+      {
+         _client->setLocation(_site.location);
+      }
    }
 };

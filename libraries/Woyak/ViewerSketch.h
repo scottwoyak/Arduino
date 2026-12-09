@@ -9,6 +9,7 @@
 #include <span>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include "ArduinoBase.h"
 #include "DeviceServerClient.h"
@@ -101,6 +102,23 @@ protected:
          return true;
       }
       return false;
+   }
+
+   ///
+   /// <summary>
+   /// Connects the constructed telemetry subscriber and registers the GetTopic/SetTopic
+   /// DeviceServer commands.
+   /// </summary>
+   /// <returns>The constructed telemetry client, owned by this ViewerSketch.</returns>
+   ///
+   TelemetrySubscriber* _startTelemetryClient()
+   {
+      _client->connect(_arduino, _status);
+
+      _viewerInstance = this;
+      size_t commandCount = _topicResolver.hasPrompts() ? std::size(VIEWER_COMMANDS) : 1;
+      DeviceServerClient::onConfigCommand(_onViewerCommand, VIEWER_COMMANDS, commandCount);
+      return _client;
    }
 
 public:
@@ -276,12 +294,41 @@ public:
    TelemetrySubscriber* beginTelemetry(const char* topic, TelemetryEventHandler* handler = nullptr)
    {
       _client = new TelemetrySubscriber(topic, _telemetryConfig, _status, handler);
-      _client->connect(_arduino, _status);
+      return _startTelemetryClient();
+   }
 
-      _viewerInstance = this;
-      size_t commandCount = _topicResolver.hasPrompts() ? std::size(VIEWER_COMMANDS) : 1;
-      DeviceServerClient::onConfigCommand(_onViewerCommand, VIEWER_COMMANDS, commandCount);
-      return _client;
+   ///
+   /// <summary>
+   /// Constructs the TelemetrySubscriber for the given metadata filters and connects it,
+   /// printing the standard "Telemetry..." init status line.
+   /// </summary>
+   /// <param name="filters">Non-empty list of metadata filters (ORed across entries).</param>
+   /// <param name="handler">Event handler for connection lifecycle events, or nullptr to use a default handler.</param>
+   /// <returns>The constructed telemetry client, owned by this ViewerSketch.</returns>
+   ///
+   TelemetrySubscriber* beginTelemetry(const std::vector<TelemetryTopicFilter>& filters, TelemetryEventHandler* handler = nullptr)
+   {
+      _client = new TelemetrySubscriber(filters, _telemetryConfig, _status, handler);
+      return _startTelemetryClient();
+   }
+
+   ///
+   /// <summary>
+   /// Constructs the TelemetrySubscriber for the given topic patterns and/or metadata
+   /// filters and connects it, printing the standard "Telemetry..." init status line.
+   /// </summary>
+   /// <param name="topics">Topic names or wildcard patterns to subscribe to.</param>
+   /// <param name="filters">Metadata filters to subscribe to.</param>
+   /// <param name="handler">Event handler for connection lifecycle events, or nullptr to use a default handler.</param>
+   /// <returns>The constructed telemetry client, owned by this ViewerSketch.</returns>
+   ///
+   TelemetrySubscriber* beginTelemetry(
+      const std::vector<std::string>& topics,
+      const std::vector<TelemetryTopicFilter>& filters,
+      TelemetryEventHandler* handler = nullptr)
+   {
+      _client = new TelemetrySubscriber(topics, filters, _telemetryConfig, _status, handler);
+      return _startTelemetryClient();
    }
 
    ///

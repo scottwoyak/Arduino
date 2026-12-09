@@ -5,29 +5,67 @@
 #include <string>
 
 #include "TelemetryEndpoint.h"
+#include "TelemetryTaxonomy.h"
 #include "TelemetryUnits.h"
 #include "WiFiSettings.h"
 
 ///
 /// <summary>
 /// Owned topic attributes sent during creation, separately from numeric samples.
-/// Use TelemetryUnits constants for physical units; leave dimensionless units empty.
-/// Empty strings and a decimals value of -1 omit the corresponding attributes.
+/// Setting quantity marks the topic as Structured on the server, inheriting any omitted
+/// site, location, or group from the device's hello handshake.
+/// Use TelemetryGroups, TelemetryQuantities, and TelemetryUnits constants for canonical
+/// values; leave dimensionless units empty. Empty strings and a decimals value of -1
+/// omit the corresponding attributes.
 /// </summary>
 ///
 struct TelemetryTopicMetadata
 {
+   std::string site;
+   std::string location;
+   std::string item;
+   std::string group;
+   std::string quantity;
    std::string unit;
    std::string description;
    int8_t decimals = -1;
+
+   bool operator==(const TelemetryTopicMetadata& other) const
+   {
+      return site == other.site &&
+         location == other.location &&
+         item == other.item &&
+         group == other.group &&
+         quantity == other.quantity &&
+         unit == other.unit &&
+         description == other.description &&
+         decimals == other.decimals;
+   }
 };
 
 ///
 /// <summary>
-/// Telemetry settings for a sketch: the primary topic (selectable or fixed), its metadata,
-/// change-suppression precision and publish cadence, and the server to connect to
-/// (primary and optional fallback endpoint, WebSocket path and per-role authentication
-/// tokens). See TELEMETRY_RASPBERRY_ENDPOINT and similar in
+/// Metadata filter used by subscriber clients in hello/subscribe frames. All non-empty
+/// fields within a single filter are ANDed (case-insensitive); multiple filters and topic
+/// patterns are ORed.
+/// </summary>
+///
+struct TelemetryTopicFilter
+{
+   std::string site;
+   std::string location;
+   std::string item;
+   std::string group;
+   std::string quantity;
+   std::string unit;
+};
+
+///
+/// <summary>
+/// Telemetry settings for a sketch: the primary topic (selectable or fixed), its metadata
+/// and device handshake defaults, change-suppression precision and publish cadence, and
+/// the server to connect to (primary and optional fallback endpoint, WebSocket path and
+/// per-role authentication tokens). See TELEMETRY_RASPBERRY_ENDPOINT and similar in
 /// WiFiSettings.h for the standard server values.
 /// </summary>
 ///
@@ -38,6 +76,21 @@ struct TelemetryConfig
 
    /// <summary>Fixed telemetry topic used when prompts is empty (no selection prompt). Ignored if prompts is non-empty.</summary>
    const char* topic = nullptr;
+
+   /// <summary>Default physical site sent in the device hello handshake, or empty to omit (populated automatically from the resolved site in PublisherSketch).</summary>
+   const char* site = "";
+
+   /// <summary>Default location sent in the device hello handshake, or empty to omit (populated automatically from the resolved location in PublisherSketch; must not contain '/').</summary>
+   const char* location = "";
+
+   /// <summary>Primary topic item (circuit, probe, or sub-component; must not contain '/'), or empty to omit.</summary>
+   const char* item = "";
+
+   /// <summary>Default functional group sent in the device hello handshake (e.g. TelemetryGroups::AIR_QUALITY), or empty to omit.</summary>
+   const char* group = "";
+
+   /// <summary>Primary topic measured quantity (e.g. TelemetryQuantities::PM25), or empty to omit.</summary>
+   const char* quantity = "";
 
    /// <summary>Preferred display precision, also used to suppress insignificant sample changes without rounding transmitted values.</summary>
    uint8_t decimals = 2;

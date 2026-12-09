@@ -1,7 +1,9 @@
 #pragma once
 
 #include <cmath>
+#include <cstring>
 #include <functional>
+#include <map>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -361,10 +363,10 @@ public:
 /// <remarks>
 /// A client is either a publisher (DEVICE role) or a subscriber (CLIENT role).
 /// Protocol (JSON text frames):
-///   Handshake, sent on connect: {"type":"hello","role":"device","deviceId":"AA:BB:CC:DD:EE:FF","description":"...","token":"..."} or {"type":"hello","role":"client","deviceId":"AA:BB:CC:DD:EE:FF","description":"...","token":"...","topics":["A","B"]}
+///   Handshake, sent on connect: {"type":"hello","role":"device","deviceId":"AA:BB:CC:DD:EE:FF","description":"...","token":"...","site":"...","location":"...","group":"..."} or {"type":"hello","role":"client","deviceId":"AA:BB:CC:DD:EE:FF","description":"...","token":"...","topics":["A","B"],"filters":[{"site":"Bragg","group":"AirQuality"}]}
 ///   Server reply:               {"type":"ack","role":"device"} or {"type":"ack","role":"client","topics":["A","B"]}
-///   Subscribe (client to server): {"type":"subscribe","topics":["A","B"]}
-///   Create (device to server): {"type":"createTopic","topic":"Test","metadata":{"unit":"W","decimals":2}}
+///   Subscribe (client to server): {"type":"subscribe","topics":["A","B"],"filters":[...]}
+///   Create (device to server): {"type":"createTopic","topic":"Bragg/Power/Garage/StudioEast/Power","metadata":{"item":"StudioEast","quantity":"Power","unit":"W","decimals":0}}
 ///   Topic approval: {"type":"topicAck","topic":"Test","status":"created"} (or "updated"/"unchanged")
 ///   Remove (device to server): {"type":"removeTopic","topic":"Test"}
 ///   Removal acknowledgment: {"type":"topicAck","topic":"Test","status":"removed"} (or "not_found")
@@ -420,7 +422,12 @@ private:
    std::string _topic;
    TelemetryConfig _config;
    Role _role = Role::DEVICE;
+   std::string _site;
+   std::string _location;
+   std::string _group;
    std::vector<std::string> _topics;
+   std::vector<TelemetryTopicFilter> _filters;
+   std::map<std::string, TelemetryTopicMetadata> _receivedTopics;
    SampleHandler _sampleHandler = nullptr;
    TopicHandler _topicHandler = nullptr;
    TopicRemovalHandler _topicRemovalHandler = nullptr;
@@ -486,6 +493,66 @@ private:
       return false;
    }
 
+   void _appendFilters(JsonDocument& doc) const
+   {
+      JsonArray filters = doc["filters"].to<JsonArray>();
+      for (const TelemetryTopicFilter& filter : _filters)
+      {
+         JsonObject entry = filters.add<JsonObject>();
+         if (!filter.site.empty())
+         {
+            entry["site"] = filter.site;
+         }
+         if (!filter.location.empty())
+         {
+            entry["location"] = filter.location;
+         }
+         if (!filter.item.empty())
+         {
+            entry["item"] = filter.item;
+         }
+         if (!filter.group.empty())
+         {
+            entry["group"] = filter.group;
+         }
+         if (!filter.quantity.empty())
+         {
+            entry["quantity"] = filter.quantity;
+         }
+         if (!filter.unit.empty())
+         {
+            entry["unit"] = filter.unit;
+         }
+      }
+   }
+
+   std::string _formatFilter(const TelemetryTopicFilter& filter) const
+   {
+      std::string result = "filter(";
+      auto appendField = [&result](const char* key, const std::string& value)
+      {
+         if (!value.empty())
+         {
+            if (result.length() > 7)
+            {
+               result += ", ";
+            }
+            result += key;
+            result += "=";
+            result += value;
+         }
+      };
+
+      appendField("site", filter.site);
+      appendField("location", filter.location);
+      appendField("item", filter.item);
+      appendField("group", filter.group);
+      appendField("quantity", filter.quantity);
+      appendField("unit", filter.unit);
+      result += ")";
+      return result;
+   }
+
    void _sendHandshake()
    {
       JsonDocument doc;
@@ -497,12 +564,34 @@ private:
       {
          doc["token"] = _token;
       }
-      if (_role == Role::CLIENT)
+      if (_role == Role::DEVICE)
       {
-         JsonArray topics = doc["topics"].to<JsonArray>();
-         for (const std::string& topic : _topics)
+         if (!_site.empty())
          {
-            topics.add(topic);
+            doc["site"] = _site;
+         }
+         if (!_location.empty())
+         {
+            doc["location"] = _location;
+         }
+         if (!_group.empty())
+         {
+            doc["group"] = _group;
+         }
+      }
+      else if (_role == Role::CLIENT)
+      {
+         if (!_topics.empty() || _filters.empty())
+         {
+            JsonArray topics = doc["topics"].to<JsonArray>();
+            for (const std::string& topic : _topics)
+            {
+               topics.add(topic);
+            }
+         }
+         if (!_filters.empty())
+         {
+            _appendFilters(doc);
          }
       }
 
@@ -513,10 +602,17 @@ private:
    {
       JsonDocument doc;
       doc["type"] = "subscribe";
-      JsonArray topics = doc["topics"].to<JsonArray>();
-      for (const std::string& topic : _topics)
+      if (!_topics.empty() || _filters.empty())
       {
-         topics.add(topic);
+         JsonArray topics = doc["topics"].to<JsonArray>();
+         for (const std::string& topic : _topics)
+         {
+            topics.add(topic);
+         }
+      }
+      if (!_filters.empty())
+      {
+         _appendFilters(doc);
       }
 
       _sendJson(doc);
@@ -616,6 +712,26 @@ protected:
          doc["type"] = "createTopic";
          doc["topic"] = definition.topic;
          JsonObject metadata = doc["metadata"].to<JsonObject>();
+         if (!definition.metadata.site.empty())
+         {
+            metadata["site"] = definition.metadata.site;
+         }
+         if (!definition.metadata.location.empty())
+         {
+            metadata["location"] = definition.metadata.location;
+         }
+         if (!definition.metadata.item.empty())
+         {
+            metadata["item"] = definition.metadata.item;
+         }
+         if (!definition.metadata.group.empty())
+         {
+            metadata["group"] = definition.metadata.group;
+         }
+         if (!definition.metadata.quantity.empty())
+         {
+            metadata["quantity"] = definition.metadata.quantity;
+         }
          if (!definition.metadata.unit.empty())
          {
             metadata["unit"] = definition.metadata.unit;
@@ -656,6 +772,7 @@ protected:
    void _onDisconnected(const std::string& reason, bool wasConnected) override
    {
       _resetTopics();
+      _receivedTopics.clear();
       _onTelemetryDisconnected();
       if (wasConnected)
       {
@@ -778,6 +895,11 @@ protected:
                return;
             }
             TelemetryTopicMetadata metadata;
+            metadata.site = doc["metadata"]["site"] | "";
+            metadata.location = doc["metadata"]["location"] | "";
+            metadata.item = doc["metadata"]["item"] | "";
+            metadata.group = doc["metadata"]["group"] | "";
+            metadata.quantity = doc["metadata"]["quantity"] | "";
             metadata.unit = doc["metadata"]["unit"] | "";
             metadata.description = doc["metadata"]["description"] | "";
             if (!doc["metadata"]["decimals"].isNull())
@@ -789,6 +911,7 @@ protected:
                }
                metadata.decimals = doc["metadata"]["decimals"].as<int8_t>();
             }
+            _receivedTopics[topic] = metadata;
             if (_topicHandler != nullptr)
             {
                _topicHandler(topic, metadata);
@@ -798,9 +921,13 @@ protected:
          if (strcmp(type, "topicRemoved") == 0)
          {
             const char* topic = doc["topic"];
-            if (topic != nullptr && _topicRemovalHandler != nullptr)
+            if (topic != nullptr)
             {
-               _topicRemovalHandler(topic);
+               _receivedTopics.erase(topic);
+               if (_topicRemovalHandler != nullptr)
+               {
+                  _topicRemovalHandler(topic);
+               }
             }
             return;
          }
@@ -890,7 +1017,7 @@ protected:
    ///
    void _setRole(Role role, const std::string& topic)
    {
-      ASSERT(role == Role::DEVICE || !topic.empty());
+      ASSERT(role == Role::DEVICE || !topic.empty() || !_filters.empty());
 
       _role = role;
       _topic = topic;
@@ -899,6 +1026,23 @@ protected:
       {
          _topics.push_back(topic);
       }
+   }
+
+   ///
+   /// <summary>
+   /// Configures this client as a subscriber with topic patterns and/or metadata filters.
+   /// </summary>
+   /// <param name="topics">Optional topic names or wildcard patterns to subscribe to.</param>
+   /// <param name="filters">Optional metadata filters to subscribe to.</param>
+   ///
+   void _setClientSubscription(const std::vector<std::string>& topics, const std::vector<TelemetryTopicFilter>& filters)
+   {
+      ASSERT(!topics.empty() || !filters.empty());
+
+      _role = Role::CLIENT;
+      _topic = !topics.empty() ? topics[0] : "";
+      _topics = topics;
+      _filters = filters;
    }
 
 public:
@@ -929,6 +1073,21 @@ public:
         _rate(TELEMETRY_RATE_NUM_SAMPLES)
    {
       _outageTimeoutM = TELEMETRY_OUTAGE_RESET_M;
+
+      if (config.site != nullptr)
+      {
+         _site = config.site;
+      }
+      if (config.location != nullptr)
+      {
+         ASSERT(strchr(config.location, '/') == nullptr);
+
+         _location = config.location;
+      }
+      if (config.group != nullptr)
+      {
+         _group = config.group;
+      }
 
       if (handler != nullptr)
       {
@@ -1111,9 +1270,47 @@ public:
 
    ///
    /// <summary>
+   /// Sets the default site sent in the device hello handshake so topics inherit it.
+   /// Call before begin()/connect().
+   /// </summary>
+   /// <param name="site">Physical site name, or nullptr/empty to omit.</param>
+   ///
+   void setSite(const char* site)
+   {
+      _site = site != nullptr ? site : "";
+   }
+
+   ///
+   /// <summary>
+   /// Sets the default location sent in the device hello handshake so topics inherit it.
+   /// Call before begin()/connect(). Must not contain '/'.
+   /// </summary>
+   /// <param name="location">Location name within the site, or nullptr/empty to omit.</param>
+   ///
+   void setLocation(const char* location)
+   {
+      ASSERT(location == nullptr || strchr(location, '/') == nullptr);
+
+      _location = location != nullptr ? location : "";
+   }
+
+   ///
+   /// <summary>
+   /// Sets the default functional group sent in the device hello handshake so topics inherit it.
+   /// Call before begin()/connect().
+   /// </summary>
+   /// <param name="group">Functional group name (e.g. TelemetryGroups::AIR_QUALITY), or nullptr/empty to omit.</param>
+   ///
+   void setGroup(const char* group)
+   {
+      _group = group != nullptr ? group : "";
+   }
+
+   ///
+   /// <summary>
    /// Changes the subscribed topics on an existing subscriber connection.
    /// </summary>
-   /// <param name="topics">New topics. Empty subscribes to all topics.</param>
+   /// <param name="topics">New topics. Empty subscribes to all topics (when no filters are set).</param>
    ///
    void setTopics(const std::vector<std::string>& topics)
    {
@@ -1122,6 +1319,52 @@ public:
       {
          _sendSubscribe();
       }
+   }
+
+   ///
+   /// <summary>
+   /// Changes the subscribed metadata filters on a subscriber connection.
+   /// </summary>
+   /// <param name="filters">Metadata filters to subscribe to (ORed across entries).</param>
+   ///
+   void setFilters(const std::vector<TelemetryTopicFilter>& filters)
+   {
+      _filters = filters;
+      if (_role == Role::CLIENT && isConnected())
+      {
+         _sendSubscribe();
+      }
+   }
+
+   ///
+   /// <summary>
+   /// Changes both subscribed topic patterns and metadata filters in a single subscribe message.
+   /// </summary>
+   /// <param name="topics">Topic names or wildcard patterns to subscribe to.</param>
+   /// <param name="filters">Metadata filters to subscribe to.</param>
+   ///
+   void setSubscription(const std::vector<std::string>& topics, const std::vector<TelemetryTopicFilter>& filters)
+   {
+      _topics = topics;
+      _filters = filters;
+      if (_role == Role::CLIENT && isConnected())
+      {
+         _sendSubscribe();
+      }
+   }
+
+   ///
+   /// <summary>
+   /// Returns the latest server-supplied metadata for a subscribed topic, or nullptr if no
+   /// topic metadata frame has been received for that topic on the current connection.
+   /// </summary>
+   /// <param name="topic">Topic name to look up.</param>
+   /// <returns>Pointer to cached metadata, or nullptr if unknown.</returns>
+   ///
+   const TelemetryTopicMetadata* getTopicMetadata(const std::string& topic) const
+   {
+      auto it = _receivedTopics.find(topic);
+      return it != _receivedTopics.end() ? &it->second : nullptr;
    }
 
    ///
@@ -1139,6 +1382,8 @@ public:
       ASSERT(_role == Role::DEVICE);
       ASSERT(topic != nullptr && topic[0] != '\0');
       ASSERT(metadata.decimals >= -1 && metadata.decimals <= 15);
+      ASSERT(metadata.location.find('/') == std::string::npos);
+      ASSERT(metadata.item.find('/') == std::string::npos);
 
       TopicDefinition* definition = _findTopic(topic);
       if (definition == nullptr)
@@ -1152,8 +1397,7 @@ public:
          definition->metadata = metadata;
          return;
       }
-      if (definition->metadata.unit == metadata.unit && definition->metadata.description == metadata.description &&
-         definition->metadata.decimals == metadata.decimals)
+      if (definition->metadata == metadata)
       {
          if (definition->state == TopicState::REJECTED)
          {
@@ -1422,21 +1666,33 @@ public:
 
    ///
    /// <summary>
-   /// Formats all registered/subscribed topics as a newline-separated string for GetTopic.
+   /// Formats all registered/subscribed topics and metadata filters as a newline-separated
+   /// string for GetTopic.
    /// </summary>
-   /// <returns>Newline-separated list of topic names, or empty if none are registered.</returns>
+   /// <returns>Newline-separated list of topic names and/or filters, or empty if none are registered.</returns>
    ///
    std::string formatTopics() const
    {
       std::vector<std::string> topics = getTopics();
       std::string result;
-      for (size_t i = 0; i < topics.size(); i++)
+      for (const std::string& topic : topics)
       {
-         if (i > 0)
+         if (!result.empty())
          {
             result += "\n";
          }
-         result += topics[i];
+         result += topic;
+      }
+      if (_role == Role::CLIENT)
+      {
+         for (const TelemetryTopicFilter& filter : _filters)
+         {
+            if (!result.empty())
+            {
+               result += "\n";
+            }
+            result += _formatFilter(filter);
+         }
       }
       return result;
    }
@@ -1536,7 +1792,16 @@ public:
       ASSERT(config.description != nullptr);
       ASSERT(config.decimals <= 15);
 
-      _primaryMetadata = { config.unit, config.description, static_cast<int8_t>(config.decimals) };
+      _primaryMetadata = {
+         .site = config.site != nullptr ? config.site : "",
+         .location = config.location != nullptr ? config.location : "",
+         .item = config.item != nullptr ? config.item : "",
+         .group = config.group != nullptr ? config.group : "",
+         .quantity = config.quantity != nullptr ? config.quantity : "",
+         .unit = config.unit,
+         .description = config.description,
+         .decimals = static_cast<int8_t>(config.decimals),
+      };
       _minIntervalMicros = config.maxPublishRatePerSec == 0 ? 0 : 1000000UL / config.maxPublishRatePerSec;
       _setRole(Role::DEVICE, topic);
       if (!topic.empty())
@@ -1646,5 +1911,47 @@ public:
    explicit TelemetrySubscriber(const TelemetryConfig& config, IStatus* status = nullptr, TelemetryEventHandler* handler = nullptr)
       : TelemetrySubscriber(config.topic, config, status, handler)
    {
+   }
+
+   ///
+   /// <summary>
+   /// Initializes a new instance of the TelemetrySubscriber class that subscribes using
+   /// metadata filters.
+   /// </summary>
+   /// <param name="filters">Non-empty list of metadata filters (ORed across entries).</param>
+   /// <param name="config">Telemetry connection settings.</param>
+   /// <param name="status">Status indicator used by the default event handler, if no handler is supplied.</param>
+   /// <param name="handler">Event handler for connection lifecycle events, or nullptr to use a default handler.</param>
+   ///
+   TelemetrySubscriber(
+      const std::vector<TelemetryTopicFilter>& filters,
+      const TelemetryConfig& config,
+      IStatus* status = nullptr,
+      TelemetryEventHandler* handler = nullptr)
+      : TelemetryClient(config, status, handler)
+   {
+      _setClientSubscription({}, filters);
+   }
+
+   ///
+   /// <summary>
+   /// Initializes a new instance of the TelemetrySubscriber class that subscribes using
+   /// topic patterns and/or metadata filters (ORed across both).
+   /// </summary>
+   /// <param name="topics">Topic names or wildcard patterns to subscribe to.</param>
+   /// <param name="filters">Metadata filters to subscribe to.</param>
+   /// <param name="config">Telemetry connection settings.</param>
+   /// <param name="status">Status indicator used by the default event handler, if no handler is supplied.</param>
+   /// <param name="handler">Event handler for connection lifecycle events, or nullptr to use a default handler.</param>
+   ///
+   TelemetrySubscriber(
+      const std::vector<std::string>& topics,
+      const std::vector<TelemetryTopicFilter>& filters,
+      const TelemetryConfig& config,
+      IStatus* status = nullptr,
+      TelemetryEventHandler* handler = nullptr)
+      : TelemetryClient(config, status, handler)
+   {
+      _setClientSubscription(topics, filters);
    }
 };
