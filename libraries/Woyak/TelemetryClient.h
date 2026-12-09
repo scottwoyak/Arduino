@@ -396,6 +396,7 @@ public:
    typedef std::function<void(double value, int64_t dtMicros)> ValueSampleHandler;
    typedef std::function<void(const std::string& topic, const TelemetryTopicMetadata& metadata)> TopicHandler;
    typedef std::function<void(const std::string& topic)> TopicRemovalHandler;
+   typedef std::function<void(const TelemetryTopicMetadata& metadata)> MetadataTopicRemovalHandler;
 
 private:
    enum class TopicState
@@ -446,6 +447,7 @@ private:
    std::vector<FilteredSampleBinding> _filteredSampleHandlers;
    TopicHandler _topicHandler = nullptr;
    TopicRemovalHandler _topicRemovalHandler = nullptr;
+   MetadataTopicRemovalHandler _metadataTopicRemovalHandler = nullptr;
    float _value = NAN;
    RollingRate _rate;
    std::vector<TopicDefinition> _topicDefinitions;
@@ -1125,7 +1127,24 @@ protected:
             const char* topic = doc["topic"];
             if (topic != nullptr)
             {
-               _receivedTopics.erase(topic);
+               TelemetryTopicMetadata removedMetadata;
+               bool hasMetadata = false;
+               auto it = _receivedTopics.find(topic);
+               if (it != _receivedTopics.end())
+               {
+                  removedMetadata = it->second;
+                  hasMetadata = true;
+                  _receivedTopics.erase(it);
+               }
+               else if (_metadataTopicRemovalHandler != nullptr)
+               {
+                  hasMetadata = parseCanonicalTelemetryTopic(topic, &removedMetadata);
+               }
+
+               if (_metadataTopicRemovalHandler != nullptr && hasMetadata)
+               {
+                  _metadataTopicRemovalHandler(removedMetadata);
+               }
                if (_topicRemovalHandler != nullptr)
                {
                   _topicRemovalHandler(topic);
@@ -1547,6 +1566,18 @@ public:
    void onTopicRemoval(TopicRemovalHandler handler)
    {
       _topicRemovalHandler = handler;
+   }
+
+   ///
+   /// <summary>
+   /// Registers a subscriber callback for topic removals delivering the removed topic's
+   /// structured metadata instead of a raw topic string.
+   /// </summary>
+   /// <param name="handler">Handler receiving the removed topic's metadata.</param>
+   ///
+   void onTopicRemoval(MetadataTopicRemovalHandler handler)
+   {
+      _metadataTopicRemovalHandler = handler;
    }
 
    ///

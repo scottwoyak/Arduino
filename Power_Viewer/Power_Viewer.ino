@@ -2,11 +2,10 @@
 // Power Viewer
 //
 // Subscribes to live solar production and home power consumption telemetry published by
-// the Power Hub (Power/Total, Power/TotalDaily, Power/TotalYesterday, Power/Solar,
-// Power/SolarDaily, Power/SolarYesterday, Power/House/TotalYesterday,
-// Power/Garage/TotalYesterday, Power/Barn/TotalYesterday, and the per-building
-// Power/House/*, Power/Garage/*, and Power/Barn/* topics) over a WebSocket connection
-// and renders a dual-section live and daily view.
+// the Power Hub (structured Bragg/Power topics for Solar, Total, House/Total,
+// Garage/Total, and Barn/Total across Power, DailyEnergy, and YesterdayEnergy quantities,
+// plus House and Garage per-circuit DailyEnergy topics while the Details view is active)
+// over a WebSocket connection and renders a dual-section live and daily view.
 //
 // The screen is divided vertically into two independently tappable sections under the
 // "Power" title (tapping the heading toggles between this dual-section view and a
@@ -72,36 +71,23 @@
 #include "SerialX.h"
 #include "Status.h"
 #include "TelemetryClient.h"
+#include "TelemetryTaxonomy.h"
 #include "TimeSync.h"
 #include "Timer.h"
 #include "WiFiSettings.h"
 #include "ViewerSketch.h"
 
-const auto VERSION = MakeVersion("1.09");
+const auto VERSION = MakeVersion("1.10");
 constexpr auto SKETCH_NAME = "Power_Viewer";
 constexpr auto PREFERENCES_NAMESPACE = SKETCH_NAME;
 
 // ----------- Telemetry Configuration
-constexpr auto POWER_TOTAL_TOPIC = "Power/Total";
-constexpr auto POWER_DAILY_TOPIC = "Power/TotalDaily";
-constexpr auto POWER_TOTAL_YESTERDAY_TOPIC = "Power/TotalYesterday";
-constexpr auto POWER_SOLAR_TOPIC = "Power/Solar";
-constexpr auto POWER_SOLAR_DAILY_TOPIC = "Power/SolarDaily";
-constexpr auto POWER_SOLAR_YESTERDAY_TOPIC = "Power/SolarYesterday";
-constexpr auto POWER_HOUSE_TOPIC = "Power/House/Total";
-constexpr auto POWER_HOUSE_DAILY_TOPIC = "Power/House/TotalDaily";
-constexpr auto POWER_HOUSE_YESTERDAY_TOPIC = "Power/House/TotalYesterday";
-constexpr auto POWER_GARAGE_TOPIC = "Power/Garage/Total";
-constexpr auto POWER_GARAGE_DAILY_TOPIC = "Power/Garage/TotalDaily";
-constexpr auto POWER_GARAGE_YESTERDAY_TOPIC = "Power/Garage/TotalYesterday";
-constexpr auto POWER_BARN_TOPIC = "Power/Barn/Total";
-constexpr auto POWER_BARN_DAILY_TOPIC = "Power/Barn/TotalDaily";
-constexpr auto POWER_BARN_YESTERDAY_TOPIC = "Power/Barn/TotalYesterday";
-constexpr auto POWER_HOUSE_SUB_TOPIC_PATTERN = "Power/House/*";
-constexpr auto POWER_GARAGE_SUB_TOPIC_PATTERN = "Power/Garage/*";
-constexpr auto POWER_HOUSE_PREFIX = "Power/House/";
-constexpr auto POWER_GARAGE_PREFIX = "Power/Garage/";
-constexpr auto DAILY_TOPIC_SUFFIX = "Daily";
+constexpr auto POWER_SITE = "Bragg";
+constexpr auto SOLAR_ITEM = "Solar";
+constexpr auto TOTAL_ITEM = "Total";
+constexpr auto HOUSE_LOCATION = "House";
+constexpr auto GARAGE_LOCATION = "Garage";
+constexpr auto BARN_LOCATION = "Barn";
 
 constexpr uint16_t DISPLAY_UPDATE_MS = 200;
 constexpr uint16_t CHART_SAMPLE_MS = 200;
@@ -345,15 +331,46 @@ bool expandedFormatsApplied = false;
 float ratePerKwh = DEFAULT_RATE_PER_KWH;
 bool showingSettings = false;
 
-void onTelemetrySample(const std::string& topic, double value, int64_t dtMicros);
-void onTelemetryTopicRemoved(const std::string& topic);
+void onTelemetrySample(const TelemetryTopicMetadata& metadata, double value, int64_t dtMicros);
+void onTelemetryTopicRemoved(const TelemetryTopicMetadata& metadata);
 
 ///
 /// <summary>
-/// Handles telemetry WebSocket lifecycle events: configures the sample callback and
-/// subscribes to solar, total, and per-building power topics (plus House/Garage sub-circuit
-/// wildcards only while the expanded Details view is active), and flags a full screen
-/// redraw if an error message overwrote the display.
+/// Builds the structured telemetry metadata filters matching the active view, adding
+/// House and Garage DailyEnergy sub-circuit filters only while the expanded Details view
+/// is displayed.
+/// </summary>
+/// <returns>Metadata filters for the active telemetry subscription.</returns>
+///
+std::vector<TelemetryTopicFilter> buildTelemetryFilters()
+{
+   std::vector<TelemetryTopicFilter> filters = {
+      { .site = POWER_SITE, .item = SOLAR_ITEM, .group = TelemetryGroups::POWER },
+      { .site = POWER_SITE, .item = TOTAL_ITEM, .group = TelemetryGroups::POWER },
+   };
+   if (showingExpandedToday)
+   {
+      filters.push_back({
+         .site = POWER_SITE,
+         .location = HOUSE_LOCATION,
+         .group = TelemetryGroups::POWER,
+         .quantity = TelemetryQuantities::DAILY_ENERGY,
+      });
+      filters.push_back({
+         .site = POWER_SITE,
+         .location = GARAGE_LOCATION,
+         .group = TelemetryGroups::POWER,
+         .quantity = TelemetryQuantities::DAILY_ENERGY,
+      });
+   }
+   return filters;
+}
+
+///
+/// <summary>
+/// Handles telemetry WebSocket lifecycle events: configures metadata-based sample and
+/// topic-removal callbacks, updates subscribed filters when toggling the expanded Details
+/// view, and flags a full screen redraw if an error message overwrote the display.
 /// </summary>
 ///
 class SolarTelemetryHandler : public TelemetryViewerEventHandler
@@ -372,44 +389,22 @@ public:
 
    ///
    /// <summary>
-   /// Updates the client's subscribed topics to match the active view, adding the House and
-   /// Garage sub-circuit wildcards only while the expanded Details view is displayed.
+   /// Updates the client's subscribed metadata filters to match the active view, adding
+   /// House and Garage DailyEnergy sub-circuit filters only while the expanded Details view
+   /// is displayed.
    /// </summary>
    /// <param name="client">Active telemetry subscriber client.</param>
    ///
-   void syncTopics(TelemetrySubscriber* client)
+   void syncFilters(TelemetrySubscriber* client)
    {
       ASSERT(client != nullptr);
 
-      std::vector<std::string> topics = {
-         POWER_SOLAR_TOPIC,
-         POWER_SOLAR_DAILY_TOPIC,
-         POWER_SOLAR_YESTERDAY_TOPIC,
-         POWER_TOTAL_TOPIC,
-         POWER_DAILY_TOPIC,
-         POWER_TOTAL_YESTERDAY_TOPIC,
-         POWER_HOUSE_TOPIC,
-         POWER_HOUSE_DAILY_TOPIC,
-         POWER_HOUSE_YESTERDAY_TOPIC,
-         POWER_GARAGE_TOPIC,
-         POWER_GARAGE_DAILY_TOPIC,
-         POWER_GARAGE_YESTERDAY_TOPIC,
-         POWER_BARN_TOPIC,
-         POWER_BARN_DAILY_TOPIC,
-         POWER_BARN_YESTERDAY_TOPIC,
-      };
-      if (showingExpandedToday)
-      {
-         topics.push_back(POWER_HOUSE_SUB_TOPIC_PATTERN);
-         topics.push_back(POWER_GARAGE_SUB_TOPIC_PATTERN);
-      }
-      client->setTopics(topics);
+      client->setFilters(buildTelemetryFilters());
    }
 
    ///
    /// <summary>
-   /// Registers the sample and topic-removal callbacks and sets the initial topic
-   /// subscription once.
+   /// Registers the sample and topic-removal callbacks once.
    /// </summary>
    /// <param name="client">Active telemetry subscriber client.</param>
    ///
@@ -425,7 +420,6 @@ public:
       _configured = true;
       client->onSample(onTelemetrySample);
       client->onTopicRemoval(onTelemetryTopicRemoved);
-      syncTopics(client);
    }
 
    void onConnected() override
@@ -1396,55 +1390,33 @@ bool equalsIgnoreCase(const std::string& a, const char* b)
 
 ///
 /// <summary>
-/// Extracts the circuit name from a per-building daily telemetry topic of the form
-/// "&lt;prefix&gt;&lt;Circuit&gt;Daily", excluding the building "Total" topic, mains legs
-/// containing "red" or "black", individual numbered circuits ending in a digit (rolled up
-/// into separate totals), "StudioEast" / "StudioWest", and the special-case "AC" circuit
-/// under Garage.
+/// Returns whether a per-building DailyEnergy circuit item qualifies for the ranked
+/// expanded Today view, excluding the building "Total" item, mains legs containing "red"
+/// or "black", individual numbered circuits ending in a digit (rolled up into separate
+/// totals), "StudioEast" / "StudioWest", and the special-case "AC" circuit under Garage.
 /// </summary>
-/// <param name="topic">Full telemetry topic name.</param>
-/// <param name="prefix">Expected building prefix (e.g. "Power/House/").</param>
-/// <param name="outName">Receives the extracted circuit name on success.</param>
-/// <returns>True if the topic is a qualifying daily sub-circuit topic; otherwise false.</returns>
+/// <param name="location">Building location (e.g. "House" or "Garage").</param>
+/// <param name="item">Circuit item name.</param>
+/// <returns>True if the circuit should be included in the ranked sub-circuit list; otherwise false.</returns>
 ///
-bool tryExtractSubCircuitName(const std::string& topic, const char* prefix, std::string* outName)
+bool isQualifyingSubCircuit(const std::string& location, const std::string& item)
 {
-   ASSERT(prefix != nullptr);
-   ASSERT(outName != nullptr);
-
-   size_t prefixLen = strlen(prefix);
-   size_t suffixLen = strlen(DAILY_TOPIC_SUFFIX);
-   if (topic.size() <= prefixLen + suffixLen)
-   {
-      return false;
-   }
-   if (topic.compare(0, prefixLen, prefix) != 0)
-   {
-      return false;
-   }
-   if (topic.compare(topic.size() - suffixLen, suffixLen, DAILY_TOPIC_SUFFIX) != 0)
+   if (item.empty() ||
+       equalsIgnoreCase(item, TOTAL_ITEM) ||
+       containsIgnoreCase(item, "red") ||
+       containsIgnoreCase(item, "black") ||
+       std::isdigit(static_cast<unsigned char>(item.back())) != 0 ||
+       equalsIgnoreCase(item, "StudioEast") ||
+       equalsIgnoreCase(item, "StudioWest"))
    {
       return false;
    }
 
-   std::string name = topic.substr(prefixLen, topic.size() - prefixLen - suffixLen);
-   if (name.empty() ||
-       equalsIgnoreCase(name, "Total") ||
-       containsIgnoreCase(name, "red") ||
-       containsIgnoreCase(name, "black") ||
-       std::isdigit(static_cast<unsigned char>(name.back())) != 0 ||
-       equalsIgnoreCase(name, "StudioEast") ||
-       equalsIgnoreCase(name, "StudioWest"))
+   if (equalsIgnoreCase(location, GARAGE_LOCATION) && equalsIgnoreCase(item, "AC"))
    {
       return false;
    }
 
-   if (strcmp(prefix, POWER_GARAGE_PREFIX) == 0 && equalsIgnoreCase(name, "AC"))
-   {
-      return false;
-   }
-
-   *outName = name;
    return true;
 }
 
@@ -3457,7 +3429,7 @@ void handleTouch()
       {
          applyMainUnitFormats();
       }
-      telemetryHandler.syncTopics(sketch.getClient());
+      telemetryHandler.syncFilters(sketch.getClient());
       drawTitle(true);
       sketch.arduino.display.fillRect(
          0,
@@ -3519,97 +3491,139 @@ void handleTouch()
 ///
 /// <summary>
 /// Receives incoming telemetry samples for solar, whole-home, and per-building (House,
-/// Garage, and Barn) power and daily energy topics, converting live Watts topics to kW
-/// and keeping daily kWh topics in kWh.
+/// Garage, and Barn) power and daily/yesterday energy topics, converting live Watts
+/// readings to kW and keeping daily/yesterday energy readings in kWh.
 /// </summary>
-/// <param name="topic">Telemetry topic name.</param>
-/// <param name="value">Sample value (Watts for live power topics, kWh for *Daily topics).</param>
+/// <param name="metadata">Structured topic metadata identifying location, item, group, and quantity.</param>
+/// <param name="value">Sample value (Watts for Power, kWh for DailyEnergy and YesterdayEnergy).</param>
 /// <param name="dtMicros">Elapsed microseconds since the publisher's previous sample on this topic.</param>
 ///
-void onTelemetrySample(const std::string& topic, double value, int64_t dtMicros)
+void onTelemetrySample(const TelemetryTopicMetadata& metadata, double value, int64_t dtMicros)
 {
    (void)dtMicros;
 
-   if (!std::isfinite(value))
+   if (!std::isfinite(value) || !equalsIgnoreCase(metadata.group, TelemetryGroups::POWER))
    {
       return;
    }
 
-   if (topic == POWER_SOLAR_TOPIC)
+   bool isPower = equalsIgnoreCase(metadata.quantity, TelemetryQuantities::POWER);
+   bool isDaily = equalsIgnoreCase(metadata.quantity, TelemetryQuantities::DAILY_ENERGY);
+   bool isYesterday = equalsIgnoreCase(metadata.quantity, TelemetryQuantities::YESTERDAY_ENERGY);
+   if (!isPower && !isDaily && !isYesterday)
    {
-      latestReadings.productionKw = max(0.0f, static_cast<float>(value) / WATTS_PER_KW);
+      return;
    }
-   else if (topic == POWER_SOLAR_DAILY_TOPIC)
+
+   float scaledValue = max(0.0f, static_cast<float>(isPower ? (value / WATTS_PER_KW) : value));
+
+   if (metadata.location.empty())
    {
-      latestReadings.productionTodayKwh = max(0.0f, static_cast<float>(value));
-   }
-   else if (topic == POWER_SOLAR_YESTERDAY_TOPIC)
-   {
-      latestReadings.productionYesterdayKwh = max(0.0f, static_cast<float>(value));
-   }
-   else if (topic == POWER_TOTAL_TOPIC)
-   {
-      latestReadings.consumptionKw = max(0.0f, static_cast<float>(value) / WATTS_PER_KW);
-   }
-   else if (topic == POWER_DAILY_TOPIC)
-   {
-      latestReadings.consumptionTodayKwh = max(0.0f, static_cast<float>(value));
-   }
-   else if (topic == POWER_TOTAL_YESTERDAY_TOPIC)
-   {
-      latestReadings.consumptionYesterdayKwh = max(0.0f, static_cast<float>(value));
-   }
-   else if (topic == POWER_HOUSE_TOPIC)
-   {
-      latestReadings.houseKw = max(0.0f, static_cast<float>(value) / WATTS_PER_KW);
-   }
-   else if (topic == POWER_HOUSE_DAILY_TOPIC)
-   {
-      latestReadings.houseTodayKwh = max(0.0f, static_cast<float>(value));
-   }
-   else if (topic == POWER_HOUSE_YESTERDAY_TOPIC)
-   {
-      latestReadings.houseYesterdayKwh = max(0.0f, static_cast<float>(value));
-   }
-   else if (topic == POWER_GARAGE_TOPIC)
-   {
-      latestReadings.garageKw = max(0.0f, static_cast<float>(value) / WATTS_PER_KW);
-   }
-   else if (topic == POWER_GARAGE_DAILY_TOPIC)
-   {
-      latestReadings.garageTodayKwh = max(0.0f, static_cast<float>(value));
-   }
-   else if (topic == POWER_GARAGE_YESTERDAY_TOPIC)
-   {
-      latestReadings.garageYesterdayKwh = max(0.0f, static_cast<float>(value));
-   }
-   else if (topic == POWER_BARN_TOPIC)
-   {
-      latestReadings.barnKw = max(0.0f, static_cast<float>(value) / WATTS_PER_KW);
-   }
-   else if (topic == POWER_BARN_DAILY_TOPIC)
-   {
-      latestReadings.barnTodayKwh = max(0.0f, static_cast<float>(value));
-   }
-   else if (topic == POWER_BARN_YESTERDAY_TOPIC)
-   {
-      latestReadings.barnYesterdayKwh = max(0.0f, static_cast<float>(value));
-   }
-   else
-   {
-      std::string circuitName;
-      if (tryExtractSubCircuitName(topic, POWER_HOUSE_PREFIX, &circuitName))
+      if (equalsIgnoreCase(metadata.item, SOLAR_ITEM))
       {
-         houseDailyCircuits[circuitName] = max(0.0f, static_cast<float>(value));
+         if (isPower)
+         {
+            latestReadings.productionKw = scaledValue;
+         }
+         else if (isDaily)
+         {
+            latestReadings.productionTodayKwh = scaledValue;
+         }
+         else
+         {
+            latestReadings.productionYesterdayKwh = scaledValue;
+         }
       }
-      else if (tryExtractSubCircuitName(topic, POWER_GARAGE_PREFIX, &circuitName))
+      else if (equalsIgnoreCase(metadata.item, TOTAL_ITEM))
       {
-         garageDailyCircuits[circuitName] = max(0.0f, static_cast<float>(value));
+         if (isPower)
+         {
+            latestReadings.consumptionKw = scaledValue;
+         }
+         else if (isDaily)
+         {
+            latestReadings.consumptionTodayKwh = scaledValue;
+         }
+         else
+         {
+            latestReadings.consumptionYesterdayKwh = scaledValue;
+         }
       }
       else
       {
          return;
       }
+   }
+   else if (equalsIgnoreCase(metadata.location, HOUSE_LOCATION))
+   {
+      if (equalsIgnoreCase(metadata.item, TOTAL_ITEM))
+      {
+         if (isPower)
+         {
+            latestReadings.houseKw = scaledValue;
+         }
+         else if (isDaily)
+         {
+            latestReadings.houseTodayKwh = scaledValue;
+         }
+         else
+         {
+            latestReadings.houseYesterdayKwh = scaledValue;
+         }
+      }
+      else if (isDaily && isQualifyingSubCircuit(metadata.location, metadata.item))
+      {
+         houseDailyCircuits[metadata.item] = scaledValue;
+      }
+      else
+      {
+         return;
+      }
+   }
+   else if (equalsIgnoreCase(metadata.location, GARAGE_LOCATION))
+   {
+      if (equalsIgnoreCase(metadata.item, TOTAL_ITEM))
+      {
+         if (isPower)
+         {
+            latestReadings.garageKw = scaledValue;
+         }
+         else if (isDaily)
+         {
+            latestReadings.garageTodayKwh = scaledValue;
+         }
+         else
+         {
+            latestReadings.garageYesterdayKwh = scaledValue;
+         }
+      }
+      else if (isDaily && isQualifyingSubCircuit(metadata.location, metadata.item))
+      {
+         garageDailyCircuits[metadata.item] = scaledValue;
+      }
+      else
+      {
+         return;
+      }
+   }
+   else if (equalsIgnoreCase(metadata.location, BARN_LOCATION) && equalsIgnoreCase(metadata.item, TOTAL_ITEM))
+   {
+      if (isPower)
+      {
+         latestReadings.barnKw = scaledValue;
+      }
+      else if (isDaily)
+      {
+         latestReadings.barnTodayKwh = scaledValue;
+      }
+      else
+      {
+         latestReadings.barnYesterdayKwh = scaledValue;
+      }
+   }
+   else
+   {
+      return;
    }
 
    if (!std::isnan(latestReadings.productionKw) && !std::isnan(latestReadings.consumptionKw))
@@ -3641,21 +3655,27 @@ void onTelemetrySample(const std::string& topic, double value, int64_t dtMicros)
 /// Removes a retired or expired House or Garage daily sub-circuit topic from the ranked
 /// top-circuit maps so deleted circuits no longer appear in the expanded Today view.
 /// </summary>
-/// <param name="topic">Removed telemetry topic name.</param>
+/// <param name="metadata">Structured metadata of the removed telemetry topic.</param>
 ///
-void onTelemetryTopicRemoved(const std::string& topic)
+void onTelemetryTopicRemoved(const TelemetryTopicMetadata& metadata)
 {
-   std::string circuitName;
-   if (tryExtractSubCircuitName(topic, POWER_HOUSE_PREFIX, &circuitName))
+   if (!equalsIgnoreCase(metadata.group, TelemetryGroups::POWER) ||
+       !equalsIgnoreCase(metadata.quantity, TelemetryQuantities::DAILY_ENERGY) ||
+       !isQualifyingSubCircuit(metadata.location, metadata.item))
    {
-      if (houseDailyCircuits.erase(circuitName) > 0)
+      return;
+   }
+
+   if (equalsIgnoreCase(metadata.location, HOUSE_LOCATION))
+   {
+      if (houseDailyCircuits.erase(metadata.item) > 0)
       {
          readingsDirty = true;
       }
    }
-   else if (tryExtractSubCircuitName(topic, POWER_GARAGE_PREFIX, &circuitName))
+   else if (equalsIgnoreCase(metadata.location, GARAGE_LOCATION))
    {
-      if (garageDailyCircuits.erase(circuitName) > 0)
+      if (garageDailyCircuits.erase(metadata.item) > 0)
       {
          readingsDirty = true;
       }
@@ -3731,7 +3751,7 @@ void setup()
    applyUnitFormats();
    loadTodayChartHistory();
 
-   TelemetrySubscriber* client = sketch.beginTelemetry(POWER_SOLAR_TOPIC, &telemetryHandler);
+   TelemetrySubscriber* client = sketch.beginTelemetry(buildTelemetryFilters(), &telemetryHandler);
    telemetryHandler.configure(client);
 
    sketch.completeInitialization();
