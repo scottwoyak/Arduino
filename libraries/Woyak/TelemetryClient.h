@@ -292,16 +292,16 @@ public:
 
    ///
    /// <summary>
-   /// Invoked whenever a text message is received. Default implementation does
+   /// Invoked whenever a telemetry sample is received. Default implementation does
    /// nothing; Serial echo logging of received messages is handled independently by
    /// TelemetryClient and isn't tied to this override, so subclasses don't need to
    /// call the base implementation to preserve it.
    /// </summary>
-   /// <param name="message">The message text that was received</param>
+   /// <param name="value">The numeric sample value that was received</param>
    ///
-   virtual void onReceiveText(const std::string& message)
+   virtual void onReceiveSample(double value)
    {
-      (void)message;
+      (void)value;
    }
 };
 
@@ -1216,7 +1216,7 @@ protected:
       }
       if (_handler != nullptr)
       {
-         _handler->onReceiveText(std::to_string(value));
+         _handler->onReceiveSample(value);
       }
    }
 

@@ -10,11 +10,12 @@
 //
 // Connects to the Raspberry Pi TelemetryServer, falling back to the production server if
 // it can't be reached.
+// Hold buttonA to suspend drawing the plot, which maximizes the receive rate.
 // Hardware: Feather ESP32 with WiFi and TFT display.
 //
 
-// Comment out to stop printing each received sample (timestamp in ms, value) to Serial.
-#define PRINT_SAMPLES
+// Uncomment to print each received sample (timestamp in ms, value) to Serial.
+//#define PRINT_SAMPLES
 
 #include <Arduino.h>
 #include <array>
@@ -81,6 +82,7 @@ TimedScatterPlotSeries* valueSeries = valuePlot.createTimedSeries(PLOT_SPAN_MS);
 constexpr uint8_t VALUE_SERIES_POINT_SIZE = 1;
 
 bool needsInitialDisplay = true;
+bool plotNeedsDraw = false;
 
 ///
 /// <summary>
@@ -151,6 +153,7 @@ void setup()
       if (!needsInitialDisplay)
       {
          valueSeries->add(value);
+         plotNeedsDraw = true;
       }
    });
 
@@ -203,6 +206,7 @@ void loop()
       valueSeries->showLines = false;
       valuePlot.clear();
       valuePlot.invalidate();
+      plotNeedsDraw = true;
 
       rateDisplayTimer.reset();
       needsInitialDisplay = false;
@@ -215,9 +219,14 @@ void loop()
 
    table.draw();
 
-   if (!sketch.arduino.buttonA.isPressed())
+   valueSeries->updateWindow(millis());
+
+   // Drawing the plot is by far the most expensive step in loop(), so only redraw it when a
+   // new point has been added. Holding buttonA suspends drawing entirely to show the maximum
+   // receive rate.
+   if (!sketch.arduino.buttonA.isPressed() && plotNeedsDraw)
    {
-      valueSeries->updateWindow(millis());
+      plotNeedsDraw = false;
       valuePlot.draw();
    }
 }

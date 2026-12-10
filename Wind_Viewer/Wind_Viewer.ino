@@ -127,7 +127,7 @@ Timer sampleTimer(SAMPLE_INTERVAL_MS);
 // 100ms sampleTimer above would otherwise keep re-sampling that stale value into the
 // histogram/rolling chart as if real data were still arriving. STALE_TIMEOUT_MS detects
 // this by tracking how long it's been since the last message actually arrived (reset in
-// WindTelemetryHandler::onReceiveText below) and is set well above the publisher's
+// WindTelemetryHandler::onReceiveSample below) and is set well above the publisher's
 // publish interval so normal gaps between messages don't false-trigger.
 constexpr uint32_t STALE_TIMEOUT_MS = 2000;
 
@@ -219,17 +219,15 @@ public:
       return _sinceLastReceive.elapsedMillis() >= STALE_TIMEOUT_MS;
    }
 
-   void onReceiveText(const std::string& text) override
+   void onReceiveSample(double value) override
    {
-      (void)text;
-
       _sinceLastReceive.reset();
 
       // feed the charts/stats only when a new value has actually arrived, rather than
       // every loop() iteration, so stale values aren't repeatedly re-sampled. Skip NaN
       // values (e.g. before the topic has actually been published) since the axis
       // marker renders NaN as a solid red bar.
-      float speed = sketch.getClient()->getValue();
+      float speed = (float)value;
       if (!isnan(speed))
       {
          histogramChart->setCurrentValue(speed);

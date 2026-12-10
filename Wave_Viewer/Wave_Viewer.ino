@@ -220,8 +220,9 @@ public:
       waterLevelChart->reset();
    }
 
-   void onReceiveText(const std::string& text) override
+   void onReceiveSample(double value) override
    {
+      (void)value;
       serverRate.tick();
       newValueReceived = true;
 
