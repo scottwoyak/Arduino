@@ -587,6 +587,10 @@
     <Platform Solution="*|Any CPU" Project="ARM" />
     <Deploy />
   </Project>
+  <Project Path="Light_Controller/Light_Controller.vcxproj">
+    <Platform Solution="*|Any CPU" Project="ARM" />
+    <Deploy />
+  </Project>
   <Project Path="Light_Display/Light_Display.vcxproj" Id="00000000-0000-0000-0000-000000000062">
     <Platform Solution="*|Any CPU" Project="ARM" />
     <Deploy />
@@ -596,10 +600,6 @@
     <Deploy Solution="*|ARM" />
     <Deploy Solution="*|ARM64" />
     <Deploy Solution="Debug|Any CPU" />
-  </Project>
-  <Project Path="Light_Switch/Light_Switch.vcxproj">
-    <Platform Solution="*|Any CPU" Project="ARM" />
-    <Deploy />
   </Project>
   <Project Path="Logger/Logger.vcxproj" Id="00000000-0000-0000-0000-000000000064">
     <Platform Solution="*|Any CPU" Project="ARM" />

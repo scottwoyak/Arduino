@@ -15,10 +15,10 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="Light_Switch.ino" />
+    <ClCompile Include="Light_Controller.ino" />
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="__vm\.Light_Switch.vsarduino.h">
+    <ClInclude Include="__vm\.Light_Controller.vsarduino.h">
       <Filter>Header Files</Filter>
     </ClInclude>
   </ItemGroup>

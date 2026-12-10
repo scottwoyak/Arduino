@@ -32,6 +32,7 @@
 #include "ColorX.h"
 #include "LD2410.h"
 #include "LibraryVersion.h"
+#include "Logger.h"
 #include "TelemetryUnits.h"
 #include "Timer.h"
 
@@ -78,6 +79,7 @@ PublisherSketch sketch(SKETCH_CONFIG, TELEMETRY_CONFIG);
 LD2410 sensor(RX, TX, SENSOR_OUT_PIN);
 Timer telemetryTimer(TELEMETRY_PUBLISH_INTERVAL_MS);
 bool showingPresenceLed = false;
+bool lastPresenceOut = false;
 
 ///
 /// <summary>
@@ -139,12 +141,12 @@ void publishTelemetry()
 
 ///
 /// <summary>
-/// Builds a formatted summary of the latest LD2410C radar readings for the DeviceServer
-/// "GetReadings" command.
+/// Builds a formatted summary of the latest LD2410C UART radar readings (target state,
+/// moving distance/energy, and stationary distance/energy).
 /// </summary>
-/// <returns>Formatted readings string.</returns>
+/// <returns>Formatted radar readings string, or "UART: no frames" if no frame has arrived.</returns>
 ///
-std::string formatReadings()
+std::string formatRadarValues()
 {
    std::ostringstream out;
    if (sensor.hasFrame())
@@ -158,8 +160,19 @@ std::string formatReadings()
       out << "UART: no frames";
    }
 
-   out << ", OUT: " << (sensor.isOutPinHigh() ? "HIGH" : "LOW");
    return out.str();
+}
+
+///
+/// <summary>
+/// Builds a formatted summary of the latest LD2410C radar readings for the DeviceServer
+/// "GetReadings" command.
+/// </summary>
+/// <returns>Formatted readings string.</returns>
+///
+std::string formatReadings()
+{
+   return formatRadarValues() + ", OUT: " + (sensor.isOutPinHigh() ? "HIGH" : "LOW");
 }
 
 void setup()
@@ -207,6 +220,7 @@ void setup()
    sketch.onReadings(formatReadings, "Reports the latest LD2410C radar readings");
 
    sketch.begin();
+   lastPresenceOut = sensor.isOutPinHigh();
    sketch.completeInitialization();
 }
 
@@ -214,11 +228,21 @@ void loop()
 {
    sensor.read();
 
+   bool presenceOut = sensor.isOutPinHigh();
+   if (presenceOut != lastPresenceOut)
+   {
+      lastPresenceOut = presenceOut;
+      Logger.log(
+         std::string("PresenceOut changed to ") + (presenceOut ? "true" : "false") + " (" + formatRadarValues() + ")",
+         LogSeverity::INFO,
+         "Presence");
+   }
+
    if (telemetryTimer.ready())
    {
       publishTelemetry();
    }
 
    sketch.loop();
-   updatePresenceLed(sensor.isOutPinHigh());
+   updatePresenceLed(presenceOut);
 }
