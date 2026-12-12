@@ -5,15 +5,14 @@
 // digital OUT pin on GPIO 5) and publishes live sensing telemetry via PublisherSketch
 // (telemetry-only, no InfluxDB) for consumption by Light_Controller and other subscribers.
 // Also connects to the DeviceServer for OTA firmware updates, logging, and GetReadings,
-// and turns the onboard status LED orange while the sensor's OUT pin (PresenceOut) is HIGH.
+// and turns the onboard status LED orange while the sensor's OUT pin (ItemDetected) is HIGH.
 //
 // Telemetry topics (site defaults to Bragg; location is prompted on first boot and saved):
 // - <Site>/Presence/<Location>/MovingDistance: Moving target distance (cm)
 // - <Site>/Presence/<Location>/MovingEnergy:   Moving target signal energy (%)
 // - <Site>/Presence/<Location>/StillDistance:  Stationary target distance (cm)
 // - <Site>/Presence/<Location>/StillEnergy:    Stationary target signal energy (%)
-// - <Site>/Presence/<Location>/TargetState:    Target presence state (0=none, 1=moving, 2=still, 3=both)
-// - <Site>/Presence/<Location>/PresenceOut:    Digital OUT pin presence state (0 or 1)
+// - <Site>/Presence/<Location>/ItemDetected:   Digital OUT pin presence state (0 or 1)
 //
 // DeviceServer commands:
 // - GetReadings (gr): Reports live LD2410C radar readings and OUT pin state.
@@ -55,8 +54,7 @@ TelemetryTopicHandle movingDistanceTopic;
 TelemetryTopicHandle movingEnergyTopic;
 TelemetryTopicHandle stillDistanceTopic;
 TelemetryTopicHandle stillEnergyTopic;
-TelemetryTopicHandle targetStateTopic;
-TelemetryTopicHandle presenceOutTopic;
+TelemetryTopicHandle itemDetectedTopic;
 
 SketchConfig SKETCH_CONFIG = {
    .sketchName = SKETCH_NAME,
@@ -79,21 +77,21 @@ PublisherSketch sketch(SKETCH_CONFIG, TELEMETRY_CONFIG);
 LD2410 sensor(RX, TX, SENSOR_OUT_PIN);
 Timer telemetryTimer(TELEMETRY_PUBLISH_INTERVAL_MS);
 bool showingPresenceLed = false;
-bool lastPresenceOut = false;
+bool lastItemDetected = false;
 
 ///
 /// <summary>
 /// Updates the onboard status LED to orange while the sensor's OUT pin is HIGH
-/// (PresenceOut == 1), restoring the normal RUNNING color when OUT goes LOW.
+/// (ItemDetected == 1), restoring the normal RUNNING color when OUT goes LOW.
 /// Leaves non-RUNNING statuses (connecting, updating, failed) and Locate flashing intact.
 /// </summary>
-/// <param name="presenceOut">True when the LD2410C OUT pin is HIGH.</param>
+/// <param name="itemDetected">True when the LD2410C OUT pin is HIGH.</param>
 ///
-void updatePresenceLed(bool presenceOut)
+void updatePresenceLed(bool itemDetected)
 {
 #ifdef ARDUINO_NEOPIXEL_SUPPORTED
    bool isNormalRunning = (sketch.getStatus()->currentStatus() == Status::RUNNING) && !sketch.isLocating();
-   bool showOrange = isNormalRunning && presenceOut;
+   bool showOrange = isNormalRunning && itemDetected;
 
    if (showOrange == showingPresenceLed)
    {
@@ -114,7 +112,7 @@ void updatePresenceLed(bool presenceOut)
       sketch.getStatus()->applyTransient(Status::RUNNING);
    }
 #else
-   (void)presenceOut;
+   (void)itemDetected;
 #endif
 }
 
@@ -127,16 +125,13 @@ void publishTelemetry()
 {
    if (sensor.hasFrame())
    {
-      // Submit distance and energy before target state so subscribers already have the
-      // matching frame measurements when a state transition arrives.
       sketch.submit(movingDistanceTopic, sensor.movingDistanceCm());
       sketch.submit(movingEnergyTopic, sensor.movingEnergy());
       sketch.submit(stillDistanceTopic, sensor.stationaryDistanceCm());
       sketch.submit(stillEnergyTopic, sensor.stationaryEnergy());
-      sketch.submit(targetStateTopic, static_cast<uint8_t>(sensor.targetState()));
    }
 
-   sketch.submit(presenceOutTopic, sensor.isOutPinHigh() ? 1 : 0);
+   sketch.submit(itemDetectedTopic, sensor.isOutPinHigh() ? 1 : 0);
 }
 
 ///
@@ -207,20 +202,15 @@ void setup()
       .description = "Stationary target signal energy",
       .decimals = 0,
    });
-   targetStateTopic = sketch.createTopic(TelemetryTopicMetadata{
-      .quantity = TelemetryQuantities::TARGET_STATE,
-      .description = "Target presence state (0 = none, 1 = moving, 2 = stationary, 3 = both)",
-      .decimals = 0,
-   });
-   presenceOutTopic = sketch.createTopic(TelemetryTopicMetadata{
-      .quantity = TelemetryQuantities::PRESENCE_OUT,
+   itemDetectedTopic = sketch.createTopic(TelemetryTopicMetadata{
+      .quantity = TelemetryQuantities::ITEM_DETECTED,
       .description = "Digital OUT pin presence state (0 = none, 1 = detected)",
       .decimals = 0,
    });
    sketch.onReadings(formatReadings, "Reports the latest LD2410C radar readings");
 
    sketch.begin();
-   lastPresenceOut = sensor.isOutPinHigh();
+   lastItemDetected = sensor.isOutPinHigh();
    sketch.completeInitialization();
 }
 
@@ -228,12 +218,12 @@ void loop()
 {
    sensor.read();
 
-   bool presenceOut = sensor.isOutPinHigh();
-   if (presenceOut != lastPresenceOut)
+   bool itemDetected = sensor.isOutPinHigh();
+   if (itemDetected != lastItemDetected)
    {
-      lastPresenceOut = presenceOut;
+      lastItemDetected = itemDetected;
       Logger.log(
-         std::string("PresenceOut changed to ") + (presenceOut ? "true" : "false") + " (" + formatRadarValues() + ")",
+         std::string("ItemDetected changed to ") + (itemDetected ? "true" : "false") + " (" + formatRadarValues() + ")",
          LogSeverity::INFO,
          "Presence");
    }
@@ -244,5 +234,5 @@ void loop()
    }
 
    sketch.loop();
-   updatePresenceLed(presenceOut);
+   updatePresenceLed(itemDetected);
 }

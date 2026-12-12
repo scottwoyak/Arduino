@@ -1,24 +1,24 @@
 //
 // Presence-activated LED strip light controller.
 //
-// Subscribes to the PresenceOut telemetry topic published by Presence_Publisher and
+// Subscribes to the ItemDetected telemetry topic published by Presence_Publisher and
 // drives an LED strip through a MOSFET trigger module using ESP32 LEDC PWM on GPIO 10.
 // Connects to WiFi, the telemetry server, and the DeviceServer via ViewerSketch for live
 // presence monitoring, OTA firmware updates, logging, and remote commands.
 //
 // Light logic (AUTO mode):
-// - Turns ON (at brightnessPct PWM duty) when PresenceOut is true (1).
-// - Turns OFF immediately when PresenceOut is false (0) or when telemetry goes stale
+// - Turns ON (at brightnessPct PWM duty) when ItemDetected is true (1).
+// - Turns OFF immediately when ItemDetected is false (0) or when telemetry goes stale
 //   for TELEMETRY_STALE_TIMEOUT_S seconds.
 //
 // Subscribed telemetry topic (via structured metadata filter on site/location/
-// group=Presence/quantity=PresenceOut; site defaults to Bragg and location is prompted
+// group=Presence/quantity=ItemDetected; site defaults to Bragg and location is prompted
 // on first boot and saved):
-// - <Site>/Presence/<Location>/PresenceOut: Digital OUT pin presence state (0 or 1)
+// - <Site>/Presence/<Location>/ItemDetected: Digital OUT pin presence state (0 or 1)
 //
 // DeviceServer commands:
 // - GetState (gs):            Reports light state, brightness, and mode.
-// - GetReadings (gr):         Reports latest PresenceOut telemetry state and light state.
+// - GetReadings (gr):         Reports latest ItemDetected telemetry state and light state.
 // - On:                       Forces the light ON (manual override).
 // - Off:                      Forces the light OFF (manual override).
 // - Auto:                     Returns the light to automatic presence control.
@@ -117,8 +117,8 @@ constexpr std::array<DeviceServerClient::CommandInfo, NUM_LIGHT_COMMANDS> LIGHT_
 
 ViewerSketch sketch(SKETCH_CONFIG, TELEMETRY_CONFIG, SITE_OPTIONS);
 
-// Latest received PresenceOut telemetry state.
-bool presenceOut = false;
+// Latest received ItemDetected telemetry state.
+bool itemDetected = false;
 bool telemetryReceived = false;
 
 // Configurable settings persisted in Preferences (NVS).
@@ -220,7 +220,7 @@ void saveBrightness(uint8_t percent)
 
 ///
 /// <summary>
-/// Checks whether at least one PresenceOut sample has arrived within
+/// Checks whether at least one ItemDetected sample has arrived within
 /// TELEMETRY_STALE_TIMEOUT_S.
 /// </summary>
 /// <returns>True if presence telemetry is recent; false if never received or stale.</returns>
@@ -232,7 +232,7 @@ bool isTelemetryFresh()
 
 ///
 /// <summary>
-/// Applies automatic light control based on the latest PresenceOut telemetry state.
+/// Applies automatic light control based on the latest ItemDetected telemetry state.
 /// </summary>
 ///
 void updateAutoLight()
@@ -243,18 +243,18 @@ void updateAutoLight()
    }
 
    bool fresh = isTelemetryFresh();
-   bool shouldBeOn = fresh && presenceOut;
+   bool shouldBeOn = fresh && itemDetected;
    if (shouldBeOn != lightOn)
    {
-      setLight(shouldBeOn, shouldBeOn ? "PresenceOut true" : (fresh ? "PresenceOut false" : "telemetry timeout"));
+      setLight(shouldBeOn, shouldBeOn ? "ItemDetected true" : (fresh ? "ItemDetected false" : "telemetry timeout"));
    }
 }
 
 ///
 /// <summary>
-/// Updates cached PresenceOut state when a telemetry sample arrives from Presence_Publisher.
+/// Updates cached ItemDetected state when a telemetry sample arrives from Presence_Publisher.
 /// </summary>
-/// <param name="value">Numeric PresenceOut sample value (0 or 1).</param>
+/// <param name="value">Numeric ItemDetected sample value (0 or 1).</param>
 /// <param name="dtMicros">Microseconds since the previous sample.</param>
 ///
 void onTelemetrySample(double value, int64_t dtMicros)
@@ -268,12 +268,12 @@ void onTelemetrySample(double value, int64_t dtMicros)
 
    telemetryReceived = true;
    telemetryStaleTimer.reset();
-   presenceOut = (value >= 0.5);
+   itemDetected = (value >= 0.5);
 }
 
 ///
 /// <summary>
-/// Builds a formatted summary of the latest PresenceOut telemetry state and light state for
+/// Builds a formatted summary of the latest ItemDetected telemetry state and light state for
 /// the DeviceServer "GetReadings" command.
 /// </summary>
 /// <returns>Formatted readings string.</returns>
@@ -294,7 +294,7 @@ std::string formatReadings()
       out << ", Telemetry: stale";
    }
 
-   out << ", PresenceOut: " << (presenceOut ? "true" : "false");
+   out << ", ItemDetected: " << (itemDetected ? "true" : "false");
    return out.str();
 }
 
@@ -365,7 +365,7 @@ void setup()
 
    loadSettings();
 
-   sketch.onReadings(formatReadings, "Reports the latest PresenceOut telemetry state and light state");
+   sketch.onReadings(formatReadings, "Reports the latest ItemDetected telemetry state and light state");
    sketch.setCommandHandler(onLightCommand, LIGHT_COMMANDS.data(), LIGHT_COMMANDS.size());
    sketch.beginBanner();
 
@@ -376,7 +376,7 @@ void setup()
       .site = sketch.site().c_str(),
       .location = sketch.location().c_str(),
       .group = TelemetryGroups::PRESENCE,
-      .quantity = TelemetryQuantities::PRESENCE_OUT,
+      .quantity = TelemetryQuantities::ITEM_DETECTED,
    });
    client->onSample(onTelemetrySample);
 
