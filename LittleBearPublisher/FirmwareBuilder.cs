@@ -36,8 +36,8 @@ internal sealed class FirmwareBuilder
             "esp32.esp32.waveshare_esp32_s3_zero_sensors",
             "esp32:esp32:waveshare_esp32_s3_zero_sensors:UploadSpeed=921600,USBMode=hwcdc,CDCOnBoot=default,PartitionScheme=min_spiffs,PSRAM=enabled"),
 
-        ["WAVESHARE_ESP32S3_ZERO"] = new(
-            "WAVESHARE_ESP32S3_ZERO",
+        ["WAVESHARE_ESP32_S3_ZERO"] = new(
+            "WAVESHARE_ESP32_S3_ZERO",
             "Waveshare ESP32-S3-Zero",
             "esp32.esp32.waveshare_esp32_s3_zero",
             "esp32:esp32:waveshare_esp32_s3_zero:UploadSpeed=921600,USBMode=hwcdc,CDCOnBoot=default,MSCOnBoot=default,DFUOnBoot=default,UploadMode=default,CPUFreq=240,FlashMode=qio,PartitionScheme=min_spiffs,DebugLevel=none,PSRAM=enabled,LoopCore=1,EventsCore=1"),
