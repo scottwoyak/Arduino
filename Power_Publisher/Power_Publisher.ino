@@ -2429,25 +2429,49 @@ void refreshCtSettingsDisplay(size_t inputIndex)
 
 ///
 /// <summary>
+/// Determines whether a channel's telemetry topic is currently unable to publish
+/// (telemetry disconnected, topic rejected, or creation acknowledgment timed out).
+/// </summary>
+/// <param name="handle">Telemetry topic handle for the channel.</param>
+/// <returns>True when telemetry is enabled and the topic is in an error/disconnected state.</returns>
+///
+bool isChannelTopicError(TelemetryTopicHandle handle)
+{
+   return telemetryEnabled &&
+          handle.isValid() &&
+          sketch.client() != nullptr &&
+          sketch.client()->hasTopicError(handle);
+}
+
+///
+/// <summary>
 /// Prints a single channel row's label and active value column (Watts or Amps) on the main display.
-/// Labels longer than LOCATION_COL_WIDTH are truncated to avoid Format overflow. When a CT is
-/// physically plugged in before its first full measurement completes, placeholder dashes render in
-/// white instead of gray so plug-in feedback is immediate.
+/// Labels longer than LOCATION_COL_WIDTH are truncated to avoid Format overflow. Labels render in
+/// red when the channel's telemetry topic cannot publish (disconnected, rejected, or timed out).
+/// When a CT is physically plugged in before its first full measurement completes, placeholder
+/// dashes render in white instead of gray so plug-in feedback is immediate.
 /// </summary>
 /// <param name="label">Channel location label.</param>
 /// <param name="hasReading">True if the channel has a latched live reading.</param>
 /// <param name="physicallyConnected">True if a CT jack is physically detected on the channel.</param>
 /// <param name="amps">RMS current in Amps.</param>
 /// <param name="watts">Real power in Watts.</param>
+/// <param name="topicError">True when the channel's telemetry topic is disconnected, rejected, or timed out.</param>
 ///
-void drawChannelValueRow(const char* label, bool hasReading, bool physicallyConnected, float amps, float watts)
+void drawChannelValueRow(
+   const char* label,
+   bool hasReading,
+   bool physicallyConnected,
+   float amps,
+   float watts,
+   bool topicError)
 {
    std::string displayLabel(label);
    if (displayLabel.length() > LOCATION_COL_WIDTH)
    {
       displayLabel.resize(LOCATION_COL_WIDTH);
    }
-   sketch.arduino.print(displayLabel, rowLocationFormat, Color::LABEL);
+   sketch.arduino.print(displayLabel, rowLocationFormat, topicError ? Color::RED : Color::LABEL);
 
    if (hasReading)
    {
@@ -2547,7 +2571,8 @@ void updateDisplay()
          powerSensor.isConnected(i),
          physicallyConnected,
          powerSensor.amps(i),
-         powerSensor.watts(i));
+         powerSensor.watts(i),
+         isChannelTopicError(channelTopics[i]));
    }
 
    size_t numDerived = powerSensor.derivedChannelCount();
@@ -2559,7 +2584,8 @@ void updateDisplay()
          powerSensor.isDerivedConnected(d),
          false,
          powerSensor.derivedAmps(d),
-         powerSensor.derivedWatts(d));
+         powerSensor.derivedWatts(d),
+         isChannelTopicError(derivedPowerTopics[d]));
    }
 }
 

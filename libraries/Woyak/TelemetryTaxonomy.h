@@ -67,8 +67,7 @@ namespace TelemetryQuantities
    inline constexpr const char* MOVING_ENERGY = "MovingEnergy";
    inline constexpr const char* STILL_DISTANCE = "StillDistance";
    inline constexpr const char* STILL_ENERGY = "StillEnergy";
-   inline constexpr const char* TARGET_STATE = "TargetState";
-   inline constexpr const char* PRESENCE_OUT = "PresenceOut";
+   inline constexpr const char* ITEM_DETECTED = "ItemDetected";
 
    // Gate
    inline constexpr const char* ANGLE = "Angle";

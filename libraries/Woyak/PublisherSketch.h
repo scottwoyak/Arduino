@@ -71,6 +71,16 @@ private:
             _onStartedCallback();
          }
       }
+
+      void onRecovered() override
+      {
+         TelemetryEventHandler::onRecovered();
+
+         if (_onStartedCallback != nullptr)
+         {
+            _onStartedCallback();
+         }
+      }
    };
 
    /// <summary>Default telemetry event handler driving the status LED on connect/disconnect, used unless a custom handler is registered via setTelemetryHandler().</summary>
@@ -663,15 +673,16 @@ public:
 
    ///
    /// <summary>
-   /// Registers a callback invoked when telemetry finishes starting, run after the
-   /// default TelemetryEventHandler::onStarted() behavior (status set to RUNNING, etc.).
-   /// Useful for sketch-specific startup completion behavior (e.g. turning off the
+   /// Registers a callback invoked when telemetry finishes starting (and again if
+   /// telemetry recovers after a nonfatal error), run after the default
+   /// TelemetryEventHandler::onStarted()/onRecovered() behavior (status set to RUNNING,
+   /// etc.). Useful for sketch-specific startup completion behavior (e.g. turning off the
    /// status LED) without the risk of subclassing TelemetryEventHandler and missing
    /// base-class behavior PublisherSketch relies on. Ignored if a custom handler is
    /// registered via setTelemetryHandler(), since that replaces this default handler
    /// entirely. Must be called before begin().
    /// </summary>
-   /// <param name="callback">Function invoked once telemetry finishes starting.</param>
+   /// <param name="callback">Function invoked once telemetry finishes starting or recovers from a nonfatal error.</param>
    ///
    void setOnStartedCallback(std::function<void()> callback)
    {

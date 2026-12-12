@@ -278,6 +278,18 @@ public:
 
    ///
    /// <summary>
+   /// Invoked when telemetry traffic succeeds after a previous nonfatal onError() call,
+   /// provided no wanted topic remains rejected. Default implementation restores the
+   /// status to RUNNING.
+   /// </summary>
+   ///
+   virtual void onRecovered()
+   {
+      _status->setStatus(Status::RUNNING);
+   }
+
+   ///
+   /// <summary>
    /// Invoked whenever a text message is sent. Default implementation does nothing;
    /// Serial echo logging of sent messages is handled independently by
    /// TelemetryClient and isn't tied to this override, so subclasses don't need to
@@ -411,6 +423,8 @@ private:
       REMOVE_TIMED_OUT,
    };
 
+   static constexpr float TOPIC_REJECTED_RETRY_INTERVAL_S = 30.0f;
+
    struct TopicDefinition
    {
       std::string topic;
@@ -420,10 +434,13 @@ private:
       bool metadataChanged = false;
       bool wanted = true;
       bool hasSubmitted = false;
+      bool hasFailed = false;
       int64_t micros = 0;
       double lastSample = 0.0;
       std::string lastValue;
+      std::string lastError;
       TimerMillis ackTimer{ HANDSHAKE_ACK_TIMEOUT_MS };
+      TimerSecs retryTimer{ TOPIC_REJECTED_RETRY_INTERVAL_S };
    };
 
    struct FilteredSampleBinding
@@ -453,6 +470,7 @@ private:
    std::vector<TopicDefinition> _topicDefinitions;
    uint32_t _nextTopicId = 1;
    bool _publishingEnabled = true;
+   bool _hasError = false;
 
    static constexpr float CONNECTION_WARNING_INTERVAL_M = 1.0f;
    TimerSecs _connectionWarningTimer{ CONNECTION_WARNING_INTERVAL_M * 60.0f };
@@ -756,12 +774,15 @@ private:
          if (definition->state == TopicState::REJECTED)
          {
             definition->state = TopicState::UNSENT;
+            definition->lastError.clear();
          }
          return { definition->handleId };
       }
 
       definition->metadata = metadata;
       definition->lastValue.clear();
+      definition->hasFailed = false;
+      definition->lastError.clear();
       if (definition->state == TopicState::PENDING || definition->state == TopicState::TIMED_OUT)
       {
          definition->metadataChanged = true;
@@ -831,6 +852,7 @@ private:
       _rate.tick();
       DeviceHealth::telemetryRate = _rate.get(TELEMETRY_RATE_WINDOW_S);
       DeviceHealth::telemetryRateMs = millis();
+      _clearErrorIfRecovered();
       return true;
    }
 
@@ -842,11 +864,57 @@ private:
          definition.state = removing || !definition.wanted ? TopicState::REMOVE_UNSENT : TopicState::UNSENT;
          definition.hasSubmitted = false;
          definition.metadataChanged = false;
+         definition.hasFailed = false;
+         definition.lastError.clear();
       }
+   }
+
+   bool _hasRejectedTopic() const
+   {
+      for (const TopicDefinition& definition : _topicDefinitions)
+      {
+         if (definition.wanted && (definition.state == TopicState::REJECTED || definition.hasFailed))
+         {
+            return true;
+         }
+      }
+      return false;
+   }
+
+   void _clearErrorIfRecovered()
+   {
+      if (!_hasError || _hasRejectedTopic())
+      {
+         return;
+      }
+
+      _hasError = false;
+      if (_handler != nullptr)
+      {
+         _handler->onRecovered();
+      }
+   }
+
+   void _reportTopicDefinitionError(TopicDefinition* definition, const std::string& message)
+   {
+      if (definition != nullptr)
+      {
+         definition->hasFailed = true;
+         definition->retryTimer.reset();
+         if (definition->lastError == message)
+         {
+            _hasError = true;
+            return;
+         }
+         definition->lastError = message;
+      }
+
+      _reportTopicError(message);
    }
 
    void _reportTopicError(const std::string& message)
    {
+      _hasError = true;
       if (_handler != nullptr)
       {
          _handler->onError(message);
@@ -905,7 +973,12 @@ protected:
          if (definition.state == TopicState::PENDING && definition.ackTimer.ready())
          {
             definition.state = TopicState::TIMED_OUT;
+            definition.hasFailed = true;
             Logger.log("Topic creation acknowledgment timed out; still waiting: " + definition.topic, LogSeverity::WARN, "Telemetry");
+         }
+         if (!removalOutstanding && definition.wanted && definition.state == TopicState::REJECTED && definition.retryTimer.ready())
+         {
+            definition.state = TopicState::UNSENT;
          }
          if (removalOutstanding || !definition.wanted || definition.state != TopicState::UNSENT)
          {
@@ -957,7 +1030,7 @@ protected:
          if (!_webSocket.sendTXT(json.c_str()))
          {
             definition.state = TopicState::REJECTED;
-            _reportTopicError("Could not send topic creation: " + definition.topic);
+            _reportTopicDefinitionError(&definition, "Could not send topic creation: " + definition.topic);
          }
       }
    }
@@ -1003,6 +1076,7 @@ protected:
          if (strcmp(type, "ack") == 0)
          {
             _ready = true;
+            _hasError = false;
             _rate.reset();
             _connectionWarningLogged = false;
             if (_outageActive)
@@ -1043,6 +1117,7 @@ protected:
                      }
                   }
                }
+               _clearErrorIfRecovered();
                if (_topicRemovalHandler != nullptr)
                {
                   _topicRemovalHandler(removedTopic);
@@ -1060,8 +1135,18 @@ protected:
             {
                Logger.log("Delayed topic creation acknowledgment received: " + definition->topic, LogSeverity::INFO, "Telemetry");
             }
+            else if (definition->hasFailed)
+            {
+               Logger.log("Topic recovered: " + definition->topic, LogSeverity::INFO, "Telemetry");
+            }
             definition->state = !definition->wanted ? TopicState::REMOVE_UNSENT :
                definition->metadataChanged ? TopicState::UNSENT : TopicState::APPROVED;
+            if (definition->state == TopicState::APPROVED)
+            {
+               definition->hasFailed = false;
+               definition->lastError.clear();
+            }
+            _clearErrorIfRecovered();
             return;
          }
          if (strcmp(type, "topicError") == 0)
@@ -1070,6 +1155,7 @@ protected:
             const char* requestType = doc["requestType"] | "";
             const char* code = doc["code"] | "unknown";
             const char* message = doc["message"] | "unknown topic error";
+            std::string errorText = std::string("Topic '") + topic + "' " + requestType + " rejected (" + code + "): " + message;
             TopicDefinition* definition = _findTopic(topic);
             if (definition != nullptr)
             {
@@ -1086,8 +1172,14 @@ protected:
                {
                   definition->state = TopicState::REJECTED;
                }
+
+               if (definition->state == TopicState::REJECTED)
+               {
+                  _reportTopicDefinitionError(definition, errorText);
+                  return;
+               }
             }
-            _reportTopicError(std::string("Topic '") + topic + "' " + requestType + " rejected (" + code + "): " + message);
+            _reportTopicError(errorText);
             return;
          }
          if (strcmp(type, "topic") == 0)
@@ -1116,6 +1208,7 @@ protected:
                metadata.decimals = doc["metadata"]["decimals"].as<int8_t>();
             }
             _receivedTopics[topic] = metadata;
+            _clearErrorIfRecovered();
             if (_topicHandler != nullptr)
             {
                _topicHandler(topic, metadata);
@@ -1155,14 +1248,7 @@ protected:
          if (strcmp(type, "error") == 0)
          {
             const char* message = doc["message"] | "unknown error";
-            if (_handler != nullptr)
-            {
-               _handler->onError(std::string("Telemetry: server error: ") + message);
-            }
-            else
-            {
-               Logger.log(std::string("Telemetry: server error: ") + message, LogSeverity::ERROR, "Telemetry");
-            }
+            _reportTopicError(std::string("Telemetry: server error: ") + message);
             return;
          }
          if (strcmp(type, "sample") != 0)
@@ -1183,6 +1269,7 @@ protected:
       _rate.tick();
       DeviceHealth::telemetryRate = _rate.get(TELEMETRY_RATE_WINDOW_S);
       DeviceHealth::telemetryRateMs = millis();
+      _clearErrorIfRecovered();
       if (_sampleHandler != nullptr)
       {
          _sampleHandler(topic, value, dtMicros);
@@ -1828,6 +1915,34 @@ public:
    {
       TopicDefinition* definition = _findTopic(handle);
       return isReady() && definition != nullptr && definition->wanted && definition->state == TopicState::APPROVED;
+   }
+
+   ///
+   /// <summary>
+   /// Reports whether a topic handle is currently unable to publish due to a telemetry
+   /// disconnect, rejection, or acknowledgment timeout. Returns false while publishing is
+   /// paused, while approved, or during initial pending registration (avoiding transient
+   /// error flicker on startup or rename).
+   /// </summary>
+   /// <param name="handle">Topic handle returned by createTopic().</param>
+   /// <returns>True if the topic is disconnected, rejected, or timed out; false otherwise.</returns>
+   ///
+   bool hasTopicError(TelemetryTopicHandle handle) const
+   {
+      const TopicDefinition* definition = _findTopic(handle);
+      if (!_publishingEnabled || definition == nullptr || !definition->wanted)
+      {
+         return false;
+      }
+
+      if (!isReady())
+      {
+         return true;
+      }
+
+      return definition->state == TopicState::REJECTED ||
+             definition->state == TopicState::TIMED_OUT ||
+             definition->hasFailed;
    }
 
    ///
