@@ -2,7 +2,7 @@
 // Presence-activated LED strip light controller.
 //
 // Subscribes to the ItemDetected telemetry topic published by Presence_Publisher and
-// drives an LED strip through a MOSFET trigger module using ESP32 LEDC PWM on GPIO 10.
+// drives an LED strip through a MOSFET trigger module using ESP32 LEDC PWM on GPIO 3.
 // Connects to WiFi, the telemetry server, and the DeviceServer via ViewerSketch for live
 // presence monitoring, OTA firmware updates, logging, and remote commands.
 //
@@ -25,7 +25,7 @@
 // - SetBrightness (sb) <pct>: Sets and persists PWM brightness when ON (1 - 100%).
 //
 // Hardware: Waveshare ESP32-S3-Zero with:
-// - MOSFET trigger module wired to GPIO 10 (TRIG/PWM) and shared GND, with the LED strip
+// - MOSFET trigger module wired to GPIO 3 (TRIG/PWM) and shared GND, with the LED strip
 //   and its power supply connected to the module's load/DC screw terminals.
 //
 
@@ -52,7 +52,7 @@ constexpr auto SKETCH_NAME = "Light_Controller";
 constexpr auto PREFERENCES_NAMESPACE = "LightCtrl";
 
 // ----------- PWM / Pins
-constexpr uint8_t MOSFET_PIN = 10;
+constexpr uint8_t MOSFET_PIN = 3;
 constexpr uint32_t PWM_FREQ_HZ = 5000;
 constexpr uint8_t PWM_RESOLUTION_BITS = 10;
 constexpr uint32_t PWM_MAX_DUTY = (1UL << PWM_RESOLUTION_BITS) - 1;
