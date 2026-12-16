@@ -46,7 +46,7 @@ public:
 
    virtual bool begin()
    {
-      if (_hdc.begin())
+      if (_hdc.begin(getAddress()))
       {
          uint64_t id = _readId();
          std::string str = std::to_string(id);
@@ -89,15 +89,18 @@ public:
       hum = (float)h;
    }
 
-   static HDC302xTempSensor* tryCreate()
+   static HDC302xTempSensor* tryCreate(uint8_t address = 0x44)
    {
       Adafruit_HDC302x hdc;
-      hdc.begin();
+      if (!hdc.begin(address))
+      {
+         return nullptr;
+      }
       uint16_t id = hdc.readManufacturerID();
 
       if (id == 0x3000)
       {
-         return new HDC302xTempSensor();
+         return new HDC302xTempSensor(address);
       }
       else
       {

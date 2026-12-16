@@ -22,6 +22,7 @@
 #include "ESP32TempSensor.h"
 #endif
 
+#include <array>
 #include <string>
 
 ///
@@ -82,9 +83,10 @@ private:
    /// </summary>
    /// <param name="print">True to print detection details to Serial.</param>
    /// <param name="allowEsp32Fallback">True to fall back to the internal ESP32 CPU temperature sensor when no external sensor is detected.</param>
+   /// <param name="excludeAddress">Optional 7-bit I2C address to skip (e.g. already claimed by another TempSensor on the same bus), or 0 to scan all addresses.</param>
    /// <returns>A concrete sensor instance, or a NullSensor when none is detected.</returns>
    ///
-   ITempSensor* _create(bool print, bool allowEsp32Fallback)
+   ITempSensor* _create(bool print, bool allowEsp32Fallback, uint8_t excludeAddress = 0)
    {
       if (print) Serial.println("Detecting Temperature Sensor...");
 
@@ -92,46 +94,57 @@ private:
 
       if (sensor == nullptr)
       {
-         // Scan 0x76 (alternate) and 0x77 (primary)
-         int8_t address = I2CTempSensor::detect(BME280_ADDRESS_ALTERNATE, 2);
-         if (address != 0)
+         // Scan 0x77 (primary/default) first, then 0x76 (alternate), verifying the BME280
+         // chip ID so an MS5837 at 0x76 can still be detected below.
+         constexpr std::array<uint8_t, 2> BME280_ADDRESSES = { BME280_ADDRESS, BME280_ADDRESS_ALTERNATE };
+         for (uint8_t address : BME280_ADDRESSES)
          {
-            sensor = new BME280TempSensor(address);
+            if (address != excludeAddress && I2C::exists(address))
+            {
+               sensor = BME280TempSensor::tryCreate(address);
+               if (sensor != nullptr)
+               {
+                  break;
+               }
+            }
          }
       }
 
       if (sensor == nullptr)
       {
-         // Multiple sensors use 0x44 as an address
-         int8_t address = I2CTempSensor::detect(0x44);
+         // Multiple sensors use 0x44-0x47: HDC302x (0x44-0x47), SHT4x (0x44), SHT3x (0x44-0x45).
+         int8_t address = I2CTempSensor::detect(0x44, 4, excludeAddress);
          if (address != 0)
          {
-            if (print) Serial.println("  Something found at 0x44");
+            if (print) Serial.println(String("  Something found at 0x") + String(address, HEX));
 
             if (print) Serial.print("  Checking HDC302x... ");
-            sensor = HDC302xTempSensor::tryCreate();
+            sensor = HDC302xTempSensor::tryCreate(address);
 
             if (sensor != nullptr)
             {
-               if (print) Serial.print("Success");
+               if (print) Serial.println("Success");
             }
             else
             {
-               if (print) Serial.print("Nope");
-               if (print) Serial.print("  Checking SHT4x... ");
-               sensor = SHT4xTempSensor::tryCreate();
+               if (print) Serial.println("Nope");
+               if (address == SHT4x_DEFAULT_ADDR)
+               {
+                  if (print) Serial.print("  Checking SHT4x... ");
+                  sensor = SHT4xTempSensor::tryCreate();
 
-               if (sensor != nullptr)
-               {
-                  if (print) Serial.print("Success");
-               }
-               else
-               {
-                  if (print) Serial.print("Nope");
+                  if (sensor != nullptr)
+                  {
+                     if (print) Serial.println("Success");
+                  }
+                  else
+                  {
+                     if (print) Serial.println("Nope");
+                  }
                }
             }
 
-            if (sensor == nullptr)
+            if (sensor == nullptr && (address == 0x44 || address == 0x45))
             {
                if (print) Serial.println("  Defaulting to SHT3x");
                sensor = new SHT3xTempSensor(address);
@@ -141,16 +154,16 @@ private:
 
       if (sensor == nullptr)
       {
-         int8_t address = I2CTempSensor::detect(MCP9808_I2CADDR_DEFAULT, 8);
+         int8_t address = I2CTempSensor::detect(MCP9808_I2CADDR_DEFAULT, 8, excludeAddress);
          if (address != 0)
          {
-            sensor = new MCP9808TempSensor(3, MCP9808_I2CADDR_DEFAULT);
+            sensor = new MCP9808TempSensor(3, address);
          }
       }
 
       if (sensor == nullptr)
       {
-         int8_t address = I2CTempSensor::detect(MS5837TempSensor::DEFAULT_I2C_ADDRESS);
+         int8_t address = I2CTempSensor::detect(MS5837TempSensor::DEFAULT_I2C_ADDRESS, 1, excludeAddress);
          if (address != 0)
          {
             sensor = new MS5837TempSensor();
@@ -330,15 +343,16 @@ public:
    /// </summary>
    /// <param name="print">True to print detection details to Serial.</param>
    /// <param name="allowEsp32Fallback">True to fall back to the internal ESP32 CPU temperature sensor when no external sensor is detected; defaults to false.</param>
+   /// <param name="excludeAddress">Optional 7-bit I2C address to skip (e.g. already claimed by another TempSensor on the same bus); defaults to 0 (no exclusion).</param>
    /// <returns>True when initialization succeeds; otherwise false.</returns>
    ///
-   bool begin(bool print, bool allowEsp32Fallback)
+   bool begin(bool print, bool allowEsp32Fallback, uint8_t excludeAddress = 0)
    {
       ASSERT(!_beginCalled);
 
       _beginCalled = true;
       delete _sensor;
-      _sensor = _create(print, allowEsp32Fallback);
+      _sensor = _create(print, allowEsp32Fallback, excludeAddress);
 
       return _completeBegin(print);
    }

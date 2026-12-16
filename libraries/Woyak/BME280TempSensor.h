@@ -19,5 +19,16 @@ public:
    virtual float readTemperatureC() { return _bme.readTemperature(); }
    virtual float readHumidity() { return _bme.readHumidity(); }
    virtual bool supportsHumidity() { return true; }
+
+   static BME280TempSensor* tryCreate(uint8_t address)
+   {
+      Adafruit_BME280 bme;
+      if (bme.begin(address))
+      {
+         return new BME280TempSensor(address);
+      }
+
+      return nullptr;
+   }
 };
 

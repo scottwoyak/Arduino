@@ -13,7 +13,7 @@ public:
    SHT3xTempSensor(uint8_t address = SHT31_DEFAULT_ADDR) : I2CTempSensor("SHT3x", address)
    {
    }
-   virtual bool begin() { return sht.begin(); }
+   virtual bool begin() { return sht.begin(getAddress()); }
    virtual float readTemperatureF() { return Units::C2F(sht.readTemperature()); }
    virtual float readTemperatureC() { return sht.readTemperature(); }
    virtual float readHumidity() { return sht.readHumidity(); }

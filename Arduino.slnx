@@ -443,6 +443,10 @@
     <Platform Solution="*|Any CPU" Project="ARM" />
     <Deploy />
   </Project>
+  <Project Path="Differential_Temp_Monitor/Differential_Temp_Monitor.vcxproj">
+    <Platform Solution="*|Any CPU" Project="ARM" />
+    <Deploy />
+  </Project>
   <Project Path="DisplayBuffer_Playground/DisplayBuffer_Playground.vcxproj" Id="00000000-0000-0000-0000-000000000035">
     <Platform Solution="*|Any CPU" Project="ARM" />
     <Deploy />

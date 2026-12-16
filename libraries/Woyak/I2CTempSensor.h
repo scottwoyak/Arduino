@@ -34,13 +34,14 @@ public:
 
    int8_t getAddress() const { return _address; }
 
-   static int8_t detect(int8_t baseAddress, int8_t numAddresses = 1)
+   static int8_t detect(int8_t baseAddress, int8_t numAddresses = 1, uint8_t excludeAddress = 0)
    {
       for (int8_t i = 0; i < numAddresses; i++)
       {
-         if (I2C::exists(baseAddress + i))
+         uint8_t address = baseAddress + i;
+         if (address != excludeAddress && I2C::exists(address))
          {
-            return baseAddress + i;
+            return address;
          }
       }
 
