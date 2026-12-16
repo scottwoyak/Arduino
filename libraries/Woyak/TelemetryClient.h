@@ -559,6 +559,10 @@ private:
          {
             entry["unit"] = filter.unit;
          }
+         if (!filter.tag.empty())
+         {
+            entry["tag"] = filter.tag;
+         }
       }
    }
 
@@ -585,6 +589,7 @@ private:
       appendField("group", filter.group);
       appendField("quantity", filter.quantity);
       appendField("unit", filter.unit);
+      appendField("tag", filter.tag);
       result += ")";
       return result;
    }
@@ -1021,6 +1026,17 @@ protected:
          {
             metadata["decimals"] = definition.metadata.decimals;
          }
+         if (!definition.metadata.tags.empty())
+         {
+            JsonArray tags = metadata["tags"].to<JsonArray>();
+            for (const std::string& tag : definition.metadata.tags)
+            {
+               if (!tag.empty())
+               {
+                  tags.add(tag);
+               }
+            }
+         }
 
          std::string json;
          serializeJson(doc, json);
@@ -1206,6 +1222,18 @@ protected:
                   return;
                }
                metadata.decimals = doc["metadata"]["decimals"].as<int8_t>();
+            }
+            JsonArrayConst tagsArray = doc["metadata"]["tags"].as<JsonArrayConst>();
+            if (!tagsArray.isNull())
+            {
+               for (JsonVariantConst tagVal : tagsArray)
+               {
+                  const char* tagStr = tagVal.as<const char*>();
+                  if (tagStr != nullptr && tagStr[0] != '\0')
+                  {
+                     metadata.tags.emplace_back(tagStr);
+                  }
+               }
             }
             _receivedTopics[topic] = metadata;
             _clearErrorIfRecovered();

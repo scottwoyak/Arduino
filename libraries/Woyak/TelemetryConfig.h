@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "TelemetryEndpoint.h"
 #include "TelemetryTaxonomy.h"
@@ -66,6 +67,45 @@ struct TelemetryTopicMetadata
    std::string unit;
    std::string description;
    int8_t decimals = -1;
+   std::vector<std::string> tags;
+
+   ///
+   /// <summary>
+   /// Tests whether this topic's tags list contains the given tag using a
+   /// case-insensitive ASCII comparison.
+   /// </summary>
+   /// <param name="tag">Tag name to search for.</param>
+   /// <returns>True if tags contains a matching entry; otherwise false.</returns>
+   ///
+   bool hasTag(std::string_view tag) const
+   {
+      if (tag.empty())
+      {
+         return false;
+      }
+      for (const std::string& candidate : tags)
+      {
+         if (candidate.size() != tag.size())
+         {
+            continue;
+         }
+         bool match = true;
+         for (size_t i = 0; i < tag.size(); i++)
+         {
+            if (std::tolower(static_cast<unsigned char>(candidate[i])) !=
+               std::tolower(static_cast<unsigned char>(tag[i])))
+            {
+               match = false;
+               break;
+            }
+         }
+         if (match)
+         {
+            return true;
+         }
+      }
+      return false;
+   }
 
    bool operator==(const TelemetryTopicMetadata& other) const
    {
@@ -76,7 +116,8 @@ struct TelemetryTopicMetadata
          quantity == other.quantity &&
          unit == other.unit &&
          description == other.description &&
-         decimals == other.decimals;
+         decimals == other.decimals &&
+         tags == other.tags;
    }
 };
 
@@ -95,6 +136,7 @@ struct TelemetryTopicFilter
    std::string group;
    std::string quantity;
    std::string unit;
+   std::string tag;
 
    ///
    /// <summary>
@@ -132,7 +174,8 @@ struct TelemetryTopicFilter
          fieldMatches(item, metadata.item) &&
          fieldMatches(group, metadata.group) &&
          fieldMatches(quantity, metadata.quantity) &&
-         fieldMatches(unit, metadata.unit);
+         fieldMatches(unit, metadata.unit) &&
+         (tag.empty() || metadata.hasTag(tag));
    }
 };
 

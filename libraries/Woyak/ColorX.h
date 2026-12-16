@@ -361,7 +361,7 @@ enum class Color : uint16_t
    // Semantic aliases, preserved at their historical visual values from before the full
    // web/CSS color set was added (some of these do not correspond exactly to any single
    // named web color, hence the literal fromRGB() calls).
-   HEADING = (uint16_t) Color565::fromRGB(255, 128, 0),
+   HEADING = ORANGE,
    HEADING2 = CYAN,
    SUB_HEADING = (uint16_t) Color565::fromRGB(255, 204, 102),
    LABEL = WHITE,
