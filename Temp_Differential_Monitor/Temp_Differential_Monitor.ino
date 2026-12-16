@@ -99,11 +99,11 @@
 // LIBRARY_VERSION build number so shared library changes bump every sketch's
 // compiled VERSION without manually editing each sketch.
 const auto VERSION = MakeVersion("1.0");
-constexpr auto SKETCH_NAME = "Differential_Temp_Monitor";
+constexpr auto SKETCH_NAME = "Temp_Differential_Monitor";
 
 // Preferences (NVS) namespace names are limited to 15 characters; SKETCH_NAME exceeds
 // that, so a shorter dedicated namespace is used instead.
-constexpr auto PREFERENCES_NAMESPACE = "DiffTempMon";
+constexpr auto PREFERENCES_NAMESPACE = "TempDiffMon";
 constexpr auto SUPPLY_ADDR_PREF_KEY = "supplyAddr";
 constexpr uint8_t PROMPT_TIMEOUT_S = 10;
 
