@@ -50,6 +50,7 @@ public:
 
    static constexpr float DEFAULT_LINE_VOLTAGE_V = 120.0f;
    static constexpr float DEFAULT_NOISE_FLOOR_AMPS = 0.05f;
+   static constexpr float DEFAULT_COHERENT_NOISE_FLOOR_VOLTS = 0.0012f;
 
    ///
    /// <summary>
@@ -64,7 +65,7 @@ public:
 
 protected:
    static constexpr size_t NUM_TRACE_SLICES = 4;
-   static constexpr float HOT_LEG_SIGN_LOCK_WATTS = 50.0f;
+   static constexpr float LOAD_SIGN_LOCK_WATTS = 50.0f;
    static constexpr float DERIVED_POLARITY_MIN_WATTS = 50.0f;
    static constexpr float DERIVED_POLARITY_MIN_RATIO = 0.06f;
    static constexpr uint8_t DERIVED_POLARITY_STEADY_PASSES = 8;
@@ -233,7 +234,7 @@ protected:
       float latchedWatts = 0.0f;
       SplitPhaseRole splitRole = SplitPhaseRole::NONE;
       int8_t polaritySign = 0;
-      int8_t hotLegSign = 0;
+      int8_t loadSign = 0;
       int8_t polarityCandidateSign = 0;
       uint8_t polarityCandidateCount = 0;
       bool isSolar = false;
@@ -486,6 +487,7 @@ protected:
    std::array<DerivedChannelState, MAX_DERIVED_CHANNELS> _derivedChannels = {};
    float _lineVoltageV = DEFAULT_LINE_VOLTAGE_V;
    float _noiseFloorAmps = DEFAULT_NOISE_FLOOR_AMPS;
+   float _coherentNoiseFloorVolts = DEFAULT_COHERENT_NOISE_FLOOR_VOLTS;
    volatile bool _polarityDirty = false;
 
    ///
@@ -514,10 +516,72 @@ protected:
 
    ///
    /// <summary>
+   /// Returns true if a channel's smoothed reading falls below the active noise floor.
+   /// When synchronous real-power sensing is active, checks both the absolute current floor
+   /// and the 60 Hz coherent CT sensor voltage derived from the smoothed (P, Q) phasor so
+   /// broadband ADC noise on idle high-current CTs is rejected without suppressing small real
+   /// loads or reactive standby loads.
+   /// </summary>
+   /// <param name="ch">Channel state.</param>
+   /// <param name="avgAmps">Smoothed wideband RMS current in Amps.</param>
+   /// <param name="avgSignedWatts">Smoothed signed real power in Watts (120V per-leg basis).</param>
+   /// <param name="avgSignedVars">Smoothed signed reactive power in VAR (120V per-leg basis).</param>
+   /// <returns>True if the channel should be clamped to zero.</returns>
+   ///
+   bool _isBelowNoiseFloor(
+      const ChannelState& ch,
+      float avgAmps,
+      float avgSignedWatts,
+      float avgSignedVars) const
+   {
+      if (avgAmps < _noiseFloorAmps)
+      {
+         return true;
+      }
+
+      if (!ch.hasRealPower || _coherentNoiseFloorVolts <= 0.0f)
+      {
+         return false;
+      }
+
+      float wattsPerVolt = _lineVoltageV * ch.ampsPerVolt;
+      if (wattsPerVolt <= 0.0f)
+      {
+         return false;
+      }
+
+      float coherentVolts = std::hypot(avgSignedWatts, avgSignedVars) / wattsPerVolt;
+      return coherentVolts < _coherentNoiseFloorVolts;
+   }
+
+   ///
+   /// <summary>
+   /// Updates the runtime load polarity sign for a non-solar, non-White channel whenever its
+   /// smoothed real power reaches LOAD_SIGN_LOCK_WATTS, allowing subsequent near-zero readings
+   /// to clamp negative noise to 0 W instead of rectifying it positive via fabs().
+   /// </summary>
+   /// <param name="ch">Channel state to update.</param>
+   /// <param name="avgSignedWatts">Smoothed signed real power in Watts (120V per-leg basis).</param>
+   ///
+   static void _updateLoadSign(ChannelState* ch, float avgSignedWatts)
+   {
+      ASSERT(ch != nullptr);
+
+      if (!ch->isSolar &&
+          ch->splitRole != SplitPhaseRole::WHITE &&
+          (std::fabs(avgSignedWatts) * _channelVoltageMultiplier(*ch)) >= LOAD_SIGN_LOCK_WATTS)
+      {
+         ch->loadSign = avgSignedWatts >= 0.0f ? 1 : -1;
+      }
+   }
+
+   ///
+   /// <summary>
    /// Converts a channel's smoothed signed real power into its output watt reading: solar
    /// channels apply their learned polarity sign (daytime production positive, nighttime draw
-   /// negative), while standard load circuits report unsigned consumption (>= 0 W).
-   /// Single-CT 240V channels multiply the per-leg power by 2.
+   /// negative), polarity-locked load circuits clamp negative noise to 0 W, and unlocked load
+   /// circuits report unsigned magnitude (>= 0 W). Single-CT 240V channels multiply per-leg
+   /// power by 2.
    /// </summary>
    /// <param name="ch">Channel state.</param>
    /// <param name="avgAmps">Smoothed RMS current in Amps.</param>
@@ -535,6 +599,12 @@ protected:
       if (ch.isSolar)
       {
          return (ch.polaritySign != 0 ? (avgSignedWatts * ch.polaritySign) : std::fabs(avgSignedWatts)) * mult;
+      }
+
+      if (ch.splitRole != SplitPhaseRole::WHITE && ch.loadSign != 0)
+      {
+         float directedWatts = avgSignedWatts * ch.loadSign;
+         return (directedWatts > 0.0f ? directedWatts : 0.0f) * mult;
       }
 
       return std::fabs(avgSignedWatts) * mult;
@@ -585,14 +655,14 @@ protected:
       float avgQW = 0.0f;
       _computeSmoothedPhasor(whiteCh, &avgAmpsW, &avgPW, &avgQW);
 
-      int8_t sH = hotCh->hotLegSign;
+      int8_t sH = hotCh->loadSign;
       if (sH == 0 && std::fabs(avgPH) >= 5.0f)
       {
          sH = avgPH >= 0.0f ? 1 : -1;
       }
 
       int8_t sRel = whiteCh->polaritySign != 0 ? whiteCh->polaritySign : 1;
-      if (hotCh->hotLegSign != 0)
+      if (hotCh->loadSign != 0)
       {
          float pPlus = sH * (avgPH + avgPW);
          float pMinus = sH * (avgPH - avgPW);
@@ -674,7 +744,13 @@ protected:
          derivedAmps = maxAmps;
       }
 
-      if (derivedAmps < _noiseFloorAmps)
+      float refApv = hotCh->ampsPerVolt > whiteCh->ampsPerVolt ? hotCh->ampsPerVolt : whiteCh->ampsPerVolt;
+      float wattsPerVolt = _lineVoltageV * refApv;
+      bool belowCoherentFloor = (_coherentNoiseFloorVolts > 0.0f && wattsPerVolt > 0.0f)
+         ? ((vaM / wattsPerVolt) < _coherentNoiseFloorVolts)
+         : false;
+
+      if (derivedAmps < _noiseFloorAmps || belowCoherentFloor)
       {
          *outAmps = 0.0f;
          *outWatts = 0.0f;
@@ -708,7 +784,7 @@ protected:
          ch.latchedConnected = ch.connected && (ch.traceCount > 0);
          if (!ch.latchedConnected)
          {
-            ch.hotLegSign = 0;
+            ch.loadSign = 0;
             ch.latchedAmps = 0.0f;
             ch.latchedWatts = 0.0f;
             continue;
@@ -719,14 +795,9 @@ protected:
          float avgSignedVars = 0.0f;
          _computeSmoothedPhasor(&ch, &avgAmps, &avgSignedWatts, &avgSignedVars);
 
-         if (!ch.isSolar &&
-             (ch.splitRole == SplitPhaseRole::RED || ch.splitRole == SplitPhaseRole::BLACK) &&
-             std::fabs(avgSignedWatts) >= HOT_LEG_SIGN_LOCK_WATTS)
-         {
-            ch.hotLegSign = avgSignedWatts >= 0.0f ? 1 : -1;
-         }
+         _updateLoadSign(&ch, avgSignedWatts);
 
-         if (avgAmps < _noiseFloorAmps)
+         if (_isBelowNoiseFloor(ch, avgAmps, avgSignedWatts, avgSignedVars))
          {
             ch.latchedAmps = 0.0f;
             ch.latchedWatts = 0.0f;
@@ -927,22 +998,21 @@ protected:
       {
          if (!connected || ch.traceCount == 0)
          {
+            ch.loadSign = 0;
             ch.latchedAmps = 0.0f;
             ch.latchedWatts = 0.0f;
             ch.latchedConnected = false;
             return;
          }
 
-         float sumAmps = 0.0f;
-         float sumWatts = 0.0f;
-         for (size_t j = 0; j < ch.traceCount; j++)
-         {
-            sumAmps += ch.traceAmps[j];
-            sumWatts += ch.traceWatts[j];
-         }
+         float avgAmps = 0.0f;
+         float avgSignedWatts = 0.0f;
+         float avgSignedVars = 0.0f;
+         _computeSmoothedPhasor(&ch, &avgAmps, &avgSignedWatts, &avgSignedVars);
 
-         float avgAmps = sumAmps / ch.traceCount;
-         if (avgAmps < _noiseFloorAmps)
+         _updateLoadSign(&ch, avgSignedWatts);
+
+         if (_isBelowNoiseFloor(ch, avgAmps, avgSignedWatts, avgSignedVars))
          {
             ch.latchedAmps = 0.0f;
             ch.latchedWatts = 0.0f;
@@ -950,7 +1020,7 @@ protected:
          else
          {
             ch.latchedAmps = avgAmps;
-            ch.latchedWatts = _resolveLatchedWatts(ch, avgAmps, sumWatts / ch.traceCount);
+            ch.latchedWatts = _resolveLatchedWatts(ch, avgAmps, avgSignedWatts);
          }
          ch.latchedConnected = true;
       }
@@ -1131,6 +1201,7 @@ public:
       ch.name = name;
       ch.isSolar = _isSolarChannelName(name);
       ch.splitRole = _parseSplitPhaseRole(name, &ch.prefixLen);
+      ch.loadSign = 0;
       if (!ch.isSolar && ch.splitRole != SplitPhaseRole::WHITE)
       {
          ch.polaritySign = 0;
@@ -1365,6 +1436,30 @@ public:
    void setNoiseFloorAmps(float noiseFloorAmps)
    {
       _noiseFloorAmps = noiseFloorAmps;
+   }
+
+   ///
+   /// <summary>
+   /// Gets the 60 Hz coherent CT sensor voltage floor below which real-power channels clamp to 0.
+   /// </summary>
+   /// <returns>Coherent noise floor in Volts RMS at the CT sensor input.</returns>
+   ///
+   float coherentNoiseFloorVolts() const
+   {
+      return _coherentNoiseFloorVolts;
+   }
+
+   ///
+   /// <summary>
+   /// Sets the 60 Hz coherent CT sensor voltage floor below which real-power channels clamp to 0.
+   /// Expressed in CT sensor Volts so the cutoff scales automatically with each channel's CT rating
+   /// while rejecting broadband ADC noise and preserving small real or high-VAR standby loads.
+   /// </summary>
+   /// <param name="noiseFloorVolts">Coherent 60 Hz noise floor in Volts RMS (0 to disable).</param>
+   ///
+   void setCoherentNoiseFloorVolts(float noiseFloorVolts)
+   {
+      _coherentNoiseFloorVolts = noiseFloorVolts > 0.0f ? noiseFloorVolts : 0.0f;
    }
 
    ///

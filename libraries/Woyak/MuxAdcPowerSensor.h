@@ -1892,7 +1892,7 @@ public:
       }
 
       ch.polaritySign = 0;
-      ch.hotLegSign = 0;
+      ch.loadSign = 0;
       ch.polarityCandidateCount = 0;
       ch.polarityCandidateSign = 0;
       _solarCal[channel] = SolarAutoCalState();
@@ -1928,7 +1928,7 @@ public:
       for (size_t i = 0; i < MAX_CHANNELS; i++)
       {
          _channels[i].polaritySign = 0;
-         _channels[i].hotLegSign = 0;
+         _channels[i].loadSign = 0;
          _channels[i].polarityCandidateCount = 0;
          _channels[i].polarityCandidateSign = 0;
          _solarCal[i] = SolarAutoCalState();

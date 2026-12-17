@@ -120,6 +120,7 @@ constexpr size_t MAX_TRACKED_CIRCUITS = 64;
 
 // Full-scale power (in kW), daily energy (in kWh), and electricity rate ($/kWh).
 constexpr float MAX_POWER_KW = 20.0f;
+constexpr float DEFAULT_MAX_ENERGY_KWH = 100.0f;
 constexpr float MAX_ENERGY_KWH = 200.0f;
 constexpr float WATTS_PER_KW = 1000.0f;
 constexpr float DEFAULT_RATE_PER_KWH = 0.24f;
@@ -158,7 +159,7 @@ constexpr size_t YESTERDAY_PERCENT_CHARS = 8;      // "[###.#%]"
 constexpr size_t TODAY_YESTERDAY_GAP_CHARS = 1;
 constexpr int16_t MULTI_BAR_MIN_YESTERDAY_BAR_WIDTH_PX = 40;
 constexpr uint8_t MULTI_BAR_LABEL_CHARS = 6;
-constexpr uint8_t EXPANDED_LABEL_CHARS_LARGE = 16;
+constexpr uint8_t EXPANDED_LABEL_CHARS_LARGE = 21;
 constexpr uint8_t EXPANDED_LABEL_CHARS_SMALL = 8;
 constexpr uint8_t EXPANDED_CIRCUIT_INDENT_CHARS = 2;
 constexpr int16_t EXPANDED_LABEL_GAP_PX = 10;
@@ -351,6 +352,8 @@ bool mainFormatsApplied = false;
 ExpandedUnit appliedExpandedUnit = ExpandedUnit::KWH;
 ExpandedMetric appliedExpandedMetric = ExpandedMetric::TODAY;
 bool expandedFormatsApplied = false;
+float activeEnergyBarMax = DEFAULT_MAX_ENERGY_KWH;
+float appliedExpandedEnergyBarMax = DEFAULT_MAX_ENERGY_KWH;
 float ratePerKwh = DEFAULT_RATE_PER_KWH;
 bool showingSettings = false;
 
@@ -1394,11 +1397,125 @@ void drawNowDynamic()
 
 ///
 /// <summary>
+/// Draws the axis scale labels (max left, 0 center, max right) above a Breakdown section bar.
+/// </summary>
+/// <param name="layout">Laid-out breakdown section geometry.</param>
+/// <param name="maxLabel">Full-scale axis label text displayed at both left and right ends.</param>
+///
+void drawBreakdownAxisLabels(
+   const BreakdownLayout& layout,
+   const char* maxLabel)
+{
+   ASSERT(maxLabel != nullptr);
+
+   int16_t charWidth = sketch.arduino.charW(TABLE_TEXT_SIZE);
+   int16_t maxLabelWidth = static_cast<int16_t>(strlen(maxLabel)) * charWidth;
+   int16_t barCenterX = layout.barRect.x + layout.barRect.width / 2;
+
+   sketch.arduino.setTextSize(TABLE_TEXT_SIZE);
+
+   // Left max, centered 0, and right max scale labels above the horizontal bar
+   sketch.arduino.setCursor(layout.barRect.x, layout.axisLabelY);
+   sketch.arduino.print(maxLabel, Color::GRAY);
+
+   sketch.arduino.setCursor(barCenterX - charWidth / 2, layout.axisLabelY);
+   sketch.arduino.print("0", Color::GRAY);
+
+   sketch.arduino.setCursor(layout.barRect.x + layout.barRect.width - maxLabelWidth, layout.axisLabelY);
+   sketch.arduino.print(maxLabel, Color::GRAY);
+}
+
+///
+/// <summary>
+/// Updates the active full-scale energy bar maximum between DEFAULT_MAX_ENERGY_KWH (100 kWh)
+/// and MAX_ENERGY_KWH (200 kWh) once any Today bar value reaches 100 kWh, keeping all Today
+/// bar charts (MultiBar, Breakdown, and Details) and Breakdown axis labels synchronized.
+/// </summary>
+/// <param name="extraMaxValue">Optional additional Today energy value (e.g. from Details rows) to include.</param>
+///
+void updateEnergyBarScale(float extraMaxValue = 0.0f)
+{
+   const std::array<float, 7> candidates = {
+      latestReadings.productionTodayKwh,
+      latestReadings.consumptionTodayKwh,
+      latestReadings.houseTodayKwh,
+      latestReadings.garageTodayKwh,
+      latestReadings.barnTodayKwh,
+      std::fabs(netEnergyKwh),
+      extraMaxValue,
+   };
+
+   float peak = 0.0f;
+   for (float value : candidates)
+   {
+      if (std::isfinite(value) && value > peak)
+      {
+         peak = value;
+      }
+   }
+
+   float desiredMax = (peak >= DEFAULT_MAX_ENERGY_KWH) ? MAX_ENERGY_KWH : DEFAULT_MAX_ENERGY_KWH;
+   if (desiredMax == activeEnergyBarMax)
+   {
+      return;
+   }
+
+   activeEnergyBarMax = desiredMax;
+   RangeF componentRange(0.0f, activeEnergyBarMax);
+   RangeF netRange(-activeEnergyBarMax, activeEnergyBarMax);
+
+   for (uint8_t i = 0; i < NUM_MULTI_BARS; i++)
+   {
+      if (todayMultiBar.bars[i] != nullptr)
+      {
+         todayMultiBar.bars[i]->setRange(componentRange);
+      }
+   }
+   if (todayMultiBar.netBar != nullptr)
+   {
+      todayMultiBar.netBar->setRange(netRange);
+   }
+
+   if (todayBreakdown.bar != nullptr)
+   {
+      todayBreakdown.bar->setRange(netRange);
+      if (!showingSettings && !showingExpandedToday && bottomViewMode == BottomViewMode::BREAKDOWN)
+      {
+         int16_t rowHeight = sketch.arduino.charH(TABLE_TEXT_SIZE);
+         sketch.arduino.display.fillRect(
+            todayBreakdown.barRect.x,
+            todayBreakdown.axisLabelY,
+            todayBreakdown.barRect.width,
+            rowHeight,
+            static_cast<uint16_t>(Color::BLACK));
+         const bool useCost = (displayUnit == DisplayUnit::COST);
+         std::string maxLabel = formatAxisMaxLabel(useCost ? (activeEnergyBarMax * ratePerKwh) : activeEnergyBarMax);
+         drawBreakdownAxisLabels(todayBreakdown, maxLabel.c_str());
+      }
+   }
+
+   if (expandedMetric == ExpandedMetric::TODAY)
+   {
+      for (uint8_t i = 0; i < NUM_EXPANDED_BARS; i++)
+      {
+         if (expandedBarLayout.bars[i] != nullptr)
+         {
+            expandedBarLayout.bars[i]->setRange(componentRange);
+         }
+      }
+      appliedExpandedEnergyBarMax = activeEnergyBarMax;
+   }
+}
+
+///
+/// <summary>
 /// Updates and renders the dynamic widgets for the active bottom (kWh) section mode.
 /// </summary>
 ///
 void drawTodayDynamic()
 {
+   updateEnergyBarScale();
+
    if (bottomViewMode == BottomViewMode::BARS)
    {
       drawMultiBarDynamic(
@@ -1725,6 +1842,19 @@ void drawExpandedTodayDynamic()
       }
       float yestKwh = drawYesterday ? findYesterdayCircuitKwh(circuit->location, circuit->item) : NAN;
       rows[nextRow++] = { circuit->item, circuit->value, yestKwh, EXPANDED_SUB_COLOR, false };
+   }
+
+   if (!isNow)
+   {
+      float maxRowValue = 0.0f;
+      for (uint8_t i = 0; i < NUM_EXPANDED_BARS; i++)
+      {
+         if (std::isfinite(rows[i].value) && rows[i].value > maxRowValue)
+         {
+            maxRowValue = rows[i].value;
+         }
+      }
+      updateEnergyBarScale(maxRowValue);
    }
 
    float totalValue = rows[EXPANDED_TOTAL_ROW].value;
@@ -2093,7 +2223,7 @@ void initExpandedBarLayout(
    int16_t totalRowsHeight = NUM_MAIN_ROWS * mainBandHeight + NUM_DYNAMIC_ROWS * subBandHeight + totalGapHeight;
    int16_t bandY = sectionRect.y + max<int16_t>(0, (sectionRect.height - totalRowsHeight) / 2);
 
-   RangeF energyRange(0.0f, MAX_ENERGY_KWH);
+   RangeF energyRange(0.0f, activeEnergyBarMax);
    for (uint8_t i = 0; i < NUM_EXPANDED_BARS; i++)
    {
       if (i == EXPANDED_DYNAMIC_START)
@@ -2217,7 +2347,7 @@ void initLayout()
    nowSummaryRow.setBounds(chartX, nowRowY, chartWidth);
 
    RangeF powerRange(-MAX_POWER_KW, MAX_POWER_KW);
-   RangeF energyRange(-MAX_ENERGY_KWH, MAX_ENERGY_KWH);
+   RangeF energyRange(-activeEnergyBarMax, activeEnergyBarMax);
 
    initBreakdownLayout(&nowBreakdown, nowSectionRect, powerRange, &nowBreakdownValues, rowHeight, itemGap);
    initBreakdownLayout(&todayBreakdown, todaySectionRect, energyRange, &todayBreakdownValues, rowHeight, itemGap, &todayBreakdownYesterdayValues);
@@ -2248,7 +2378,7 @@ void initLayout()
    nowMultiBar.showYesterday = false;
    todayMultiBar.showYesterday = showTodayBarYesterday;
    initMultiBarLayout(&nowMultiBar, nowSectionRect, MAX_POWER_KW, &nowBarValues, &nowNetBarValue, barLeftX, nowBarWidth, displayWidth, rowHeight);
-   initMultiBarLayout(&todayMultiBar, todaySectionRect, MAX_ENERGY_KWH, &todayBarValues, &todayNetBarValue, barLeftX, todayBarWidth, displayWidth, rowHeight);
+   initMultiBarLayout(&todayMultiBar, todaySectionRect, activeEnergyBarMax, &todayBarValues, &todayNetBarValue, barLeftX, todayBarWidth, displayWidth, rowHeight);
    initExpandedBarLayout(&expandedBarLayout, expandedSectionRect, &expandedBarValues, displayWidth, charWidth, rowHeight);
 
    todayChart = new MovingBarChart(
@@ -2332,8 +2462,10 @@ void applyExpandedUnitFormats()
    int16_t charWidth = sketch.arduino.charW(TABLE_TEXT_SIZE);
    const bool isNow = (expandedMetric == ExpandedMetric::NOW);
    const bool showYesterday = !isNow && expandedBarLayout.showYesterday;
-   const bool rangeChanged = !expandedFormatsApplied || appliedExpandedMetric != expandedMetric;
-   const RangeF barRange = isNow ? RangeF(0.0f, MAX_POWER_KW) : RangeF(0.0f, MAX_ENERGY_KWH);
+   const bool rangeChanged = !expandedFormatsApplied ||
+      appliedExpandedMetric != expandedMetric ||
+      (!isNow && appliedExpandedEnergyBarMax != activeEnergyBarMax);
+   const RangeF barRange = isNow ? RangeF(0.0f, MAX_POWER_KW) : RangeF(0.0f, activeEnergyBarMax);
 
    int16_t targetBarWidth = isNow ? expandedBarLayout.nowBarWidth : expandedBarLayout.todayBarWidth;
    expandedBarLayout.barWidth = targetBarWidth;
@@ -2376,6 +2508,10 @@ void applyExpandedUnitFormats()
 
    appliedExpandedUnit = expandedUnit;
    appliedExpandedMetric = expandedMetric;
+   if (!isNow)
+   {
+      appliedExpandedEnergyBarMax = activeEnergyBarMax;
+   }
    expandedFormatsApplied = true;
 }
 
@@ -2844,22 +2980,9 @@ void drawBreakdownLabels(
 {
    ASSERT(maxLabel != nullptr);
 
+   drawBreakdownAxisLabels(layout, maxLabel);
+
    int16_t charWidth = sketch.arduino.charW(TABLE_TEXT_SIZE);
-   int16_t maxLabelWidth = static_cast<int16_t>(strlen(maxLabel)) * charWidth;
-   int16_t barCenterX = layout.barRect.x + layout.barRect.width / 2;
-
-   sketch.arduino.setTextSize(TABLE_TEXT_SIZE);
-
-   // Left max, centered 0, and right max scale labels above the horizontal bar
-   sketch.arduino.setCursor(layout.barRect.x, layout.axisLabelY);
-   sketch.arduino.print(maxLabel, Color::GRAY);
-
-   sketch.arduino.setCursor(barCenterX - charWidth / 2, layout.axisLabelY);
-   sketch.arduino.print("0", Color::GRAY);
-
-   sketch.arduino.setCursor(layout.barRect.x + layout.barRect.width - maxLabelWidth, layout.axisLabelY);
-   sketch.arduino.print(maxLabel, Color::GRAY);
-
    if (layout.showTableHeaders)
    {
       for (uint8_t i = 0; i < NUM_BREAKDOWN_COLS; i++)
@@ -3233,7 +3356,8 @@ void renderTodaySection(bool clearArea)
    }
    else
    {
-      std::string maxLabel = formatAxisMaxLabel(useCost ? (MAX_ENERGY_KWH * ratePerKwh) : MAX_ENERGY_KWH);
+      updateEnergyBarScale();
+      std::string maxLabel = formatAxisMaxLabel(useCost ? (activeEnergyBarMax * ratePerKwh) : activeEnergyBarMax);
       renderBreakdownStatic(todayBreakdown, &todayBreakdownValues, maxLabel.c_str(), &todayBreakdownYesterdayValues);
    }
 
@@ -3523,7 +3647,7 @@ void toggleDisplayUnit()
    }
    else
    {
-      std::string maxLabel = formatAxisMaxLabel(useCost ? (MAX_ENERGY_KWH * ratePerKwh) : MAX_ENERGY_KWH);
+      std::string maxLabel = formatAxisMaxLabel(useCost ? (activeEnergyBarMax * ratePerKwh) : activeEnergyBarMax);
       refreshBreakdownText(todayBreakdown, todaySectionRect, maxLabel.c_str(), rowHeight);
    }
 
@@ -3682,7 +3806,10 @@ void handleTouch()
       yesterdayCircuits.clear();
       if (showingExpandedToday)
       {
-         if (!expandedFormatsApplied || appliedExpandedUnit != expandedUnit || appliedExpandedMetric != expandedMetric)
+         if (!expandedFormatsApplied ||
+             appliedExpandedUnit != expandedUnit ||
+             appliedExpandedMetric != expandedMetric ||
+             (expandedMetric == ExpandedMetric::TODAY && appliedExpandedEnergyBarMax != activeEnergyBarMax))
          {
             applyExpandedUnitFormats();
          }

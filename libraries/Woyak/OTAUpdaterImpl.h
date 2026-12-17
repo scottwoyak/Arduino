@@ -113,16 +113,27 @@ inline void OTAUpdater::_performUpdate()
    }
 #endif
 
-   WiFiClientSecure client;
-   client.setInsecure();
+   const bool isHttps = _firmwareUrl.rfind("https://", 0) == 0;
+   std::unique_ptr<WiFiClient> client;
+   if (isHttps)
+   {
+      std::unique_ptr<WiFiClientSecure> secureClient(new WiFiClientSecure());
+      secureClient->setInsecure();
 
-   // Without an explicit timeout, a stalled TCP connect or TLS handshake can block here
-   // indefinitely (no bytes ever downloaded, so _onUpdateProgress never even fires) with
-   // nothing but silence on Serial and no visible display update -- indistinguishable from
-   // a genuine hang. Fail fast instead so a connectivity/handshake problem surfaces as a
-   // normal failure result.
-   client.setTimeout(_CONNECT_TIMEOUT_MS);
-   client.setHandshakeTimeout(_CONNECT_TIMEOUT_MS / 1000);
+      // Without an explicit timeout, a stalled TCP connect or TLS handshake can block here
+      // indefinitely (no bytes ever downloaded, so _onUpdateProgress never even fires) with
+      // nothing but silence on Serial and no visible display update -- indistinguishable from
+      // a genuine hang. Fail fast instead so a connectivity/handshake problem surfaces as a
+      // normal failure result.
+      secureClient->setTimeout(_CONNECT_TIMEOUT_MS);
+      secureClient->setHandshakeTimeout(_CONNECT_TIMEOUT_MS / 1000);
+      client = std::move(secureClient);
+   }
+   else
+   {
+      client.reset(new WiFiClient());
+      client->setTimeout(_CONNECT_TIMEOUT_MS);
+   }
 
    // httpUpdate.update() drives both the HTTP download and the flash write from inside a
    // single blocking call, so a display redraw triggered by its progress callback can land
@@ -140,7 +151,7 @@ inline void OTAUpdater::_performUpdate()
 
    esp_task_wdt_reset();
 
-   if (!http.begin(client, _firmwareUrl.c_str()))
+   if (!http.begin(*client, _firmwareUrl.c_str()))
    {
       reason = "HTTP begin() failed";
    }

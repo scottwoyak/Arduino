@@ -566,21 +566,27 @@ protected:
 
       if (_config.enableOTA)
       {
-         _arduino->enableOTA(_config.version, _config.sketchName, _status, this);
+         _arduino->enableOTA(_config.version, _config.sketchName, _status, this, true);
       }
    }
 
    ///
    /// <summary>
-   /// Checks whether the previous boot crashed (panic/watchdog), halted for a safe-mode
+   /// Checks whether a staged OTA firmware update is pending from the previous boot, or
+   /// whether the previous boot crashed (panic/watchdog), halted for a safe-mode
    /// reason (failed ASSERT or unanswered required configuration prompt - see
    /// Util::isSafeModeHaltReason()), or reset due to a setup failure (e.g. sensor init)
    /// before it ran long enough to be considered stable (Util::wasPastSafeModeGracePeriod()).
-   /// If so, enters _runSafeMode() instead of continuing normal initialization.
+   /// Runs _runStagedUpdate() or _runSafeMode() instead of continuing normal initialization.
    /// </summary>
    ///
    void _checkSafeMode()
    {
+      if (OTAUpdater::hasStagedUpdate())
+      {
+         _runStagedUpdate();
+      }
+
       bool wasInSetup = SerialX::wasInSetupOnLastReset() || Util::wasInSetup();
       Util::armSetupWatchdog("Safe Mode check");
 
@@ -595,6 +601,63 @@ protected:
       {
          _runSafeMode();
       }
+   }
+
+   ///
+   /// <summary>
+   /// Runs a minimal OTA-only boot when an update was staged into RTC memory before
+   /// restarting. Initializes only the board/display, WiFi (skipping time sync), and the
+   /// Device Server before downloading and flashing on a clean, unfragmented heap. On
+   /// failure, logs the error and restarts cleanly back into normal operation. This
+   /// function does not return.
+   /// </summary>
+   ///
+   void _runStagedUpdate()
+   {
+      std::string url;
+      std::string version;
+      std::string name;
+      if (!OTAUpdater::takeStagedUpdate(url, version, name))
+      {
+         return;
+      }
+
+      Util::armSetupWatchdog("Staged OTA update");
+      Util::clearSafeModeGracePeriod();
+      Util::setHaltReason("");
+
+      Util::setSetupStep("OTA board begin");
+      _arduino->begin();
+      _arduino->beginInit("Updating Firmware");
+
+      if (!_arduino->initWifi(WIFI_SSID, WIFI_PASSWORD, _status, false))
+      {
+         Util::completeSetupWatchdog();
+         Util::reset(WIFI_LOST_RESET_DELAY_S, "WiFi connect failed");
+      }
+
+      _arduino->enableOTA(_config.version, _config.sketchName, _status, this);
+      _beginLoggerConnection();
+      _configureWatchdog();
+
+      OTAUpdater::requestActiveUpdate(
+         url,
+         version.empty() ? nullptr : version.c_str(),
+         name.empty() ? nullptr : name.c_str());
+      _arduino->checkForOTA();
+
+      // Only reached if the update failed (ESP.restart() is called directly on success).
+      Util::setHaltReason("Firmware Update Failed");
+      _flushDeviceServerForRestart();
+      if (_status != nullptr)
+      {
+         _status->setStatus(Status::RESTARTING);
+      }
+      if (Util::onResetting != nullptr)
+      {
+         Util::onResetting();
+      }
+      ESP.restart();
    }
 
    ///
@@ -735,6 +798,26 @@ protected:
 
    ///
    /// <summary>
+   /// Configures the runtime task watchdog (WATCHDOG_INTERVAL_S) and marks setup complete.
+   /// </summary>
+   ///
+   void _configureWatchdog()
+   {
+      esp_task_wdt_config_t twdtConfig = {
+         .timeout_ms = WATCHDOG_INTERVAL_S * 1000U,
+         .idle_core_mask = 0,
+         .trigger_panic = true,
+      };
+      esp_task_wdt_reconfigure(&twdtConfig);
+      if (esp_task_wdt_status(nullptr) != ESP_OK)
+      {
+         esp_task_wdt_add(nullptr);
+      }
+      Util::completeSetupWatchdog();
+   }
+
+   ///
+   /// <summary>
    /// Completes Logger setup once initialization is done: applies the CPU frequency
    /// and enables the watchdog. Deferred until the end of
    /// setup so the watchdog doesn't trip during the blocking init steps.
@@ -751,17 +834,7 @@ protected:
             LogSeverity::WARN);
       }
 
-      esp_task_wdt_config_t twdtConfig = {
-         .timeout_ms = WATCHDOG_INTERVAL_S * 1000U,
-         .idle_core_mask = 0,
-         .trigger_panic = true,
-      };
-      esp_task_wdt_reconfigure(&twdtConfig);
-      if (esp_task_wdt_status(nullptr) != ESP_OK)
-      {
-         esp_task_wdt_add(nullptr);
-      }
-      Util::completeSetupWatchdog();
+      _configureWatchdog();
    }
 
    ///
@@ -885,6 +958,36 @@ protected:
 
    ///
    /// <summary>
+   /// Briefly services the Device Server connection prior to ESP.restart() so pending log
+   /// messages (such as OTA status or failure lines) are flushed out over the WebSocket.
+   /// </summary>
+   ///
+   void _flushDeviceServerForRestart()
+   {
+      constexpr uint16_t RESTART_FLUSH_MS = 500;
+      TimerMillis flushTimer(RESTART_FLUSH_MS);
+      while (!flushTimer.expired())
+      {
+         DeviceServerClient::loop();
+         delay(10);
+      }
+   }
+
+   ///
+   /// <summary>
+   /// OTAUpdateEventHandler implementation, invoked by OTAUpdater when an update has been
+   /// staged in RTC memory and the device is about to restart into the clean OTA boot.
+   /// </summary>
+   /// <param name="newVersion">The version queued to install on the next boot.</param>
+   ///
+   void onUpdateRestarting(const char* newVersion) override
+   {
+      Util::setHaltReason("Firmware Update");
+      _flushDeviceServerForRestart();
+   }
+
+   ///
+   /// <summary>
    /// OTAUpdateEventHandler implementation, invoked by OTAUpdater when a detected update
    /// downloads and installs successfully, just before the device restarts. Logs the
    /// success.
@@ -896,14 +999,7 @@ protected:
       // The device restarts right after this returns, so keep servicing the Device Server
       // connection briefly to let any pending messages (e.g. "Updating firmware to ...") actually get sent.
       Util::setHaltReason("Firmware Update");
-
-      constexpr uint16_t RESTART_FLUSH_MS = 500;
-      TimerMillis flushTimer(RESTART_FLUSH_MS);
-      while (!flushTimer.expired())
-      {
-         DeviceServerClient::loop();
-         delay(10);
-      }
+      _flushDeviceServerForRestart();
    }
 
    ///
