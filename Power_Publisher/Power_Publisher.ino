@@ -8,10 +8,11 @@
 // "<Prefix>Red" / "<Prefix>Black" / "<Prefix>White" panel triplets: when one hot leg and
 // White neutral are clamped, the missing hot leg's current and power are synthesized and
 // derived automatically; "*White" neutral channels are shown on the display but excluded
-// from WebSocket telemetry. Displays live line voltage (V) and per-channel real power (W)
-// or RMS current (A) on the touch display (tapping the display swaps between W and A;
-// dimming to 5% brightness when idle and restoring 50% brightness on touch or sensor
-// plug/unplug) and publishes per-channel power readings over WebSocket telemetry to
+// from WebSocket telemetry. Displays live line voltage (V) and per-channel real power (W),
+// RMS current (A), circuit voltage (120/240 V), or CT type on the touch display (tapping
+// the display cycles between W, A, V, and CT type; dimming to 5% brightness when idle and
+// restoring 50% brightness on touch or sensor plug/unplug) and publishes per-channel power
+// readings over WebSocket telemetry to
 // canonical structured topics <Site>/Power/<Location>/<Item>/Power (declaring site,
 // location, and group="Power" in hello, with item=<circuit>, quantity="Power", unit="W").
 //
@@ -73,7 +74,7 @@
 #include "Timer.h"
 #include "WiFiSettings.h"
 
-const auto VERSION = MakeVersion("1.8");
+const auto VERSION = MakeVersion("1.9");
 constexpr auto SKETCH_NAME = "Power_Publisher";
 constexpr auto PREF_NAMESPACE = SKETCH_NAME;
 constexpr auto LEGACY_PREF_NAMESPACE = "ConsMeter";
@@ -1522,11 +1523,28 @@ bool trySetExtraConfig(const std::string& key, const std::string& value, std::st
    return false;
 }
 
+///
+/// <summary>
+/// Active metric shown in the right-hand value column of the main display.
+/// </summary>
+///
+enum class DisplayValueMode : uint8_t
+{
+   WATTS,
+   AMPS,
+   VOLTS,
+   CT_TYPE,
+   COUNT,
+};
+
 constexpr float LINE_VOLTAGE_DISPLAY_HYSTERESIS_V = 0.08f;
+constexpr size_t VALUE_COL_WIDTH = 8;
 Format rowIndexFormat("## ", Format::Alignment::RIGHT);
 Format rowLocationFormat(LOCATION_COL_WIDTH, Format::Alignment::LEFT);
 Format rowAmpsFormat(" ###.# A", Format::Alignment::RIGHT);
 Format rowWattsFormat(" ##### W", Format::Alignment::RIGHT);
+Format rowVoltsFormat(" ##### V", Format::Alignment::RIGHT);
+Format rowCtTypeFormat(VALUE_COL_WIDTH, Format::Alignment::RIGHT);
 Format lineVoltageFormat("###.# V", Format::Alignment::RIGHT);
 DisplayValue lineVoltageField(
    &sketch.arduino,
@@ -1544,7 +1562,7 @@ Timer updateTimer(DISPLAY_UPDATE_INTERVAL_MS);
 int16_t valueStartY = 0;
 size_t displayedDerivedCount = 0;
 bool displayReady = false;
-bool showAmps = false;
+DisplayValueMode displayValueMode = DisplayValueMode::WATTS;
 Rect16 telemetryButtonRect;
 
 ///
@@ -1759,6 +1777,7 @@ void refreshTelemetryButtonDisplay()
 ///
 void drawMainFrame()
 {
+   sketch.arduino.startWrite();
    sketch.arduino.clearDisplay();
    sketch.arduino.setTextSize(HEADER_SIZE);
    sketch.arduino.setCursor(0, 0);
@@ -1769,6 +1788,7 @@ void drawMainFrame()
    displayedLineVoltage = NAN;
    displayedDerivedCount = powerSensor.derivedChannelCount();
    valueStartY = computeTableStartY();
+   sketch.arduino.endWrite();
 }
 
 ///
@@ -1975,6 +1995,7 @@ void drawSettingsVoltageBox(size_t index)
 ///
 void drawSettingsSelectedChannelDetails()
 {
+   sketch.arduino.startWrite();
    drawSettingsLabelBox();
    for (size_t i = 0; i < NUM_AMP_OPTIONS; i++)
    {
@@ -1984,6 +2005,7 @@ void drawSettingsSelectedChannelDetails()
    {
       drawSettingsVoltageBox(i);
    }
+   sketch.arduino.endWrite();
 }
 
 ///
@@ -2089,6 +2111,7 @@ void drawSettingsLineVoltageBox(bool redrawFrame = false)
 ///
 void drawSettingsView()
 {
+   sketch.arduino.startWrite();
    sketch.arduino.clearDisplay();
    sketch.arduino.setTextSize(HEADER_SIZE);
    const int16_t headingH = sketch.arduino.charH(HEADER_SIZE);
@@ -2249,6 +2272,7 @@ void drawSettingsView()
    const int16_t okTw = sketch.arduino.display.textWidth("OK");
    sketch.arduino.display.setCursor(okBoxRect.left() + (okBoxRect.width - okTw) / 2, okBoxRect.top() + (okBoxRect.height - buttonTextH) / 2);
    sketch.arduino.display.print("OK");
+   sketch.arduino.endWrite();
 }
 
 ///
@@ -2445,17 +2469,20 @@ bool isChannelTopicError(TelemetryTopicHandle handle)
 
 ///
 /// <summary>
-/// Prints a single channel row's label and active value column (Watts or Amps) on the main display.
-/// Labels longer than LOCATION_COL_WIDTH are truncated to avoid Format overflow. Labels render in
-/// red when the channel's telemetry topic cannot publish (disconnected, rejected, or timed out).
-/// When a CT is physically plugged in before its first full measurement completes, placeholder
-/// dashes render in white instead of gray so plug-in feedback is immediate.
+/// Prints a single channel row's label and active value column (Watts, Amps, circuit Volts,
+/// or CT type) on the main display. Labels longer than LOCATION_COL_WIDTH are truncated to
+/// avoid Format overflow. Labels render in red when the channel's telemetry topic cannot
+/// publish (disconnected, rejected, or timed out). When a CT is physically plugged in before
+/// its first full measurement completes, placeholder dashes render in white instead of gray
+/// so plug-in feedback is immediate.
 /// </summary>
 /// <param name="label">Channel location label.</param>
 /// <param name="hasReading">True if the channel has a latched live reading.</param>
 /// <param name="physicallyConnected">True if a CT jack is physically detected on the channel.</param>
 /// <param name="amps">RMS current in Amps.</param>
 /// <param name="watts">Real power in Watts.</param>
+/// <param name="volts">Configured circuit voltage (120 or 240).</param>
+/// <param name="ctType">Configured CT type name (or "custom"/"derived").</param>
 /// <param name="topicError">True when the channel's telemetry topic is disconnected, rejected, or timed out.</param>
 ///
 void drawChannelValueRow(
@@ -2464,6 +2491,8 @@ void drawChannelValueRow(
    bool physicallyConnected,
    float amps,
    float watts,
+   int volts,
+   const char* ctType,
    bool topicError)
 {
    std::string displayLabel(label);
@@ -2473,9 +2502,23 @@ void drawChannelValueRow(
    }
    sketch.arduino.print(displayLabel, rowLocationFormat, topicError ? Color::RED : Color::LABEL);
 
+   if (displayValueMode == DisplayValueMode::VOLTS)
+   {
+      Color voltsColor = (physicallyConnected || hasReading) ? Color::VALUE3 : Color::GRAY;
+      sketch.arduino.printlnR(volts, rowVoltsFormat, voltsColor);
+      return;
+   }
+
+   if (displayValueMode == DisplayValueMode::CT_TYPE)
+   {
+      Color ctColor = (physicallyConnected || hasReading) ? Color::ORANGE : Color::GRAY;
+      sketch.arduino.printlnR(rowCtTypeFormat.toString(ctType), ctColor);
+      return;
+   }
+
    if (hasReading)
    {
-      if (showAmps)
+      if (displayValueMode == DisplayValueMode::AMPS)
       {
          sketch.arduino.printlnR(amps, rowAmpsFormat, Color::VALUE2);
       }
@@ -2486,7 +2529,7 @@ void drawChannelValueRow(
    }
    else
    {
-      const Format& valueFormat = showAmps ? rowAmpsFormat : rowWattsFormat;
+      const Format& valueFormat = displayValueMode == DisplayValueMode::AMPS ? rowAmpsFormat : rowWattsFormat;
       Color placeholderColor = physicallyConnected ? Color::WHITE : Color::GRAY;
       sketch.arduino.printlnR(valueFormat.toNoValueString(), placeholderColor);
    }
@@ -2497,7 +2540,7 @@ void drawChannelValueRow(
 /// Renders live AC voltage in the header and a 3-column table of all 16 CT inputs on the display:
 /// Column 1: Channel number (1-16, white when physically plugged in, gray when unplugged)
 /// Column 2: Configured location name
-/// Column 3: Real power in Watts or RMS current in Amps (toggled by tapping the display, or gray dashes if unplugged)
+/// Column 3: Real power (W), RMS current (A), circuit voltage (120/240 V), or CT type (cycled by tapping the display)
 /// </summary>
 ///
 void updateDisplay()
@@ -2527,6 +2570,8 @@ void updateDisplay()
       }
       return;
    }
+
+   sketch.arduino.startWrite();
 
    if (powerSensor.derivedChannelCount() != displayedDerivedCount)
    {
@@ -2565,6 +2610,9 @@ void updateDisplay()
    {
       bool physicallyConnected = powerSensor.isPhysicallyConnected(i);
       Color indexColor = physicallyConnected ? Color::WHITE : Color::SUB_LABEL;
+      const char* ctTypeName = ctTypeIndices[i] < NUM_AMP_OPTIONS
+         ? CT_TYPE_TABLE[ctTypeIndices[i]].displayName
+         : "custom";
       sketch.arduino.print(static_cast<int>(i + 1), rowIndexFormat, indexColor);
       drawChannelValueRow(
          ctLocations[i],
@@ -2572,6 +2620,8 @@ void updateDisplay()
          physicallyConnected,
          powerSensor.amps(i),
          powerSensor.watts(i),
+         ct240V[i] ? 240 : 120,
+         ctTypeName,
          isChannelTopicError(channelTopics[i]));
    }
 
@@ -2585,8 +2635,12 @@ void updateDisplay()
          false,
          powerSensor.derivedAmps(d),
          powerSensor.derivedWatts(d),
+         120,
+         "derived",
          isChannelTopicError(derivedPowerTopics[d]));
    }
+
+   sketch.arduino.endWrite();
 }
 
 ///
@@ -2738,9 +2792,9 @@ void onSketchCommand(const char* command)
 ///
 /// <summary>
 /// Polls capacitive touch input and sensor plug/unplug state to dim the backlight after
-/// inactivity, wake to active brightness on touch or plug/unplug activity, swap between
-/// Watts and Amps on the main view, and open/close the gear settings view to edit channel
-/// settings.
+/// inactivity, wake to active brightness on touch or plug/unplug activity, cycle the main
+/// view between Watts, Amps, Volts, and CT type, and open/close the gear settings view to
+/// edit channel settings.
 /// </summary>
 ///
 void handleTouch()
@@ -2839,7 +2893,8 @@ void handleTouch()
       }
       else
       {
-         showAmps = !showAmps;
+         displayValueMode = static_cast<DisplayValueMode>(
+            (static_cast<uint8_t>(displayValueMode) + 1) % static_cast<uint8_t>(DisplayValueMode::COUNT));
          updateDisplay();
       }
       return;
@@ -2925,8 +2980,10 @@ void handleTouch()
       heldChannel = NO_SWAP_CHANNEL;
       holdTriggeredSwap = false;
       showingSettings = false;
+      sketch.arduino.startWrite();
       drawMainFrame();
       updateDisplay();
+      sketch.arduino.endWrite();
       return;
    }
 
