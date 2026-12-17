@@ -219,6 +219,8 @@ private:
    static constexpr uint32_t TAP_DEBOUNCE_MS = 200;
 
    uint8_t _textSize = 1;
+   const uint8_t* _loadedFontData = nullptr;
+   const lgfx::IFont* _loadedLgfxFont = nullptr;
    DisplayRotation _rotation = DisplayRotation::LANDSCAPE;
    bool _tapWasTouching = false;
    bool _tapHasSeenTouch = false;
@@ -535,18 +537,31 @@ public:
       // A null entry means this size was compiled out via TEXT_SIZES_CUSTOM/TEXT_SIZE_n
       // in the sketch; fall back to size 2 (which is always compiled in) rather than
       // crashing when loadFont() tries to read through nullptr.
-      if ((mono ? RobotoMonoBold[size] : PROPORTIONAL_FONT(size)) == nullptr)
+      const uint8_t* fontData = mono ? RobotoMonoBold[size] : PROPORTIONAL_FONT(size);
+      if (fontData == nullptr)
       {
          size = 2;
+         fontData = mono ? RobotoMonoBold[size] : PROPORTIONAL_FONT(size);
       }
 
       _textSize = size;
 
-      ASSERT((mono ? RobotoMonoBold[size] : PROPORTIONAL_FONT(size)) != nullptr);
+      ASSERT(fontData != nullptr);
 
-      bool fontLoaded = mono
-         ? display.loadFont(RobotoMonoBold[size])
-         : display.loadFont(PROPORTIONAL_FONT(size));
+      // Skip unloading and re-parsing the VLW font when the requested font is
+      // already active. Verifying display.getFont() ensures external callers
+      // that invoke display.setFont()/unloadFont() directly still invalidate
+      // this cache.
+      if (_loadedFontData == fontData &&
+          _loadedLgfxFont != nullptr &&
+          display.getFont() == _loadedLgfxFont)
+      {
+         return;
+      }
+
+      bool fontLoaded = display.loadFont(fontData);
+      _loadedFontData = fontLoaded ? fontData : nullptr;
+      _loadedLgfxFont = fontLoaded ? display.getFont() : nullptr;
       //display.loadFont(Roboto[size]); // uncomment this to see if we can force a proportional font to be monospace
 
       //printFontMetrics();
@@ -2345,6 +2360,7 @@ inline size_t ArduinoWithDisplay::promptTouchOption(
    constexpr int16_t MARGIN_X = 8;
    constexpr int16_t GAP_Y = 6;
 
+   startWrite();
    clearDisplay();
    uint8_t titleSize = headerTextSize();
    setTextSize(titleSize);
@@ -2372,6 +2388,7 @@ inline size_t ArduinoWithDisplay::promptTouchOption(
 
    auto drawButton = [&](size_t idx, bool pressed)
    {
+      startWrite();
       int16_t by = topY + (int16_t)idx * (buttonH + GAP_Y);
       Color bg = pressed ? Color::LIGHTBLUE : (idx == defaultIndex ? Color::DARKGREEN : Color::BLUE);
       display.fillRoundRect(MARGIN_X, by, buttonW, buttonH, 6, (uint16_t)bg);
@@ -2388,12 +2405,14 @@ inline size_t ArduinoWithDisplay::promptTouchOption(
       int16_t ty = by + (buttonH - charH(btnTextSize)) / 2;
       display.setCursor(tx, ty);
       display.print(options[idx].c_str());
+      endWrite();
    };
 
    for (size_t i = 0; i < count; i++)
    {
       drawButton(i, false);
    }
+   endWrite();
 
    lgfx::touch_point_t tp;
    while (display.getTouch(&tp) > 0)
@@ -2593,13 +2612,15 @@ inline String ArduinoWithDisplay::promptTouchText(
    constexpr int16_t GAP_Y = 4;
    constexpr size_t MAX_KEYS = 34;
 
+   startWrite();
    clearDisplay();
    uint8_t titleSize = headerTextSize();
    setTextSize(titleSize);
    setCursor(MARGIN_X, 0);
    _printlnWrapped(title, MARGIN_X, width() - 2 * MARGIN_X, Color::HEADING, Color::BLACK);
 
-   uint8_t keyTextSize = (height() >= LARGE_DISPLAY_MIN_HEIGHT) ? 3 : 2;
+   const bool isLarge = height() >= LARGE_DISPLAY_MIN_HEIGHT;
+   uint8_t keyTextSize = isLarge ? 3 : 2;
    int16_t boxY = getCursorY() + 2;
    setTextSize(keyTextSize);
    int16_t clearKeyW = display.textWidth("Clear") + 16;
@@ -2610,12 +2631,16 @@ inline String ArduinoWithDisplay::promptTouchText(
    }
    int16_t boxW = width() - 2 * MARGIN_X - clearKeyW - GAP_X;
    int16_t clearKeyX = MARGIN_X + boxW + GAP_X;
-   int16_t boxH = (height() >= LARGE_DISPLAY_MIN_HEIGHT) ? (charH(keyTextSize) + 18) : (charH(keyTextSize) + 10);
+   int16_t boxH = isLarge ? (charH(keyTextSize) + 18) : (charH(keyTextSize) + 10);
+
+   const int16_t actionGapY = isLarge ? 16 : 6;
+   const int16_t actionGapX = isLarge ? 8 : GAP_X;
 
    int16_t kbTopY = boxY + boxH + 6;
    int16_t availH = height() - kbTopY - 4;
-   int16_t keyH = (availH - 3 * GAP_Y) / 4;
-   int16_t maxKeyH = (height() >= LARGE_DISPLAY_MIN_HEIGHT) ? 54 : 38;
+   int16_t rowsAvailH = availH - 3 * GAP_Y - actionGapY;
+   int16_t keyH = rowsAvailH / 5;
+   int16_t maxKeyH = isLarge ? 54 : 38;
    if (keyH > maxKeyH)
    {
       keyH = maxKeyH;
@@ -2627,6 +2652,17 @@ inline String ArduinoWithDisplay::promptTouchText(
    if (keyH < charH(keyTextSize) + 4)
    {
       keyTextSize = 2;
+   }
+
+   int16_t maxActionKeyH = isLarge ? 72 : 44;
+   int16_t actionKeyH = rowsAvailH - 4 * keyH;
+   if (actionKeyH > maxActionKeyH)
+   {
+      actionKeyH = maxActionKeyH;
+   }
+   if (actionKeyH < keyH)
+   {
+      actionKeyH = keyH;
    }
 
    int16_t availW = width() - 2 * MARGIN_X;
@@ -2642,11 +2678,30 @@ inline String ArduinoWithDisplay::promptTouchText(
    int16_t row2LettersStartX = row0StartX + sideKeyW + GAP_X;
 
    int16_t modeKeyW = sideKeyW;
-   int16_t okKeyW = (row0W - 5 * stdKeyW - GAP_X) / 2;
-   int16_t cancelKeyW = allowCancel ? okKeyW : 0;
-   int16_t spaceKeyW = allowCancel
-      ? (row0W - cancelKeyW - modeKeyW - okKeyW - 3 * GAP_X)
-      : (row0W - modeKeyW - okKeyW - 2 * GAP_X);
+   int16_t spaceKeyW = row0W - modeKeyW - GAP_X;
+
+   int16_t cancelKeyW = allowCancel ? (row0W - actionGapX) / 2 : 0;
+   int16_t okKeyW = allowCancel ? (row0W - cancelKeyW - actionGapX) : row0W;
+
+   setTextSize(2);
+   const char* cancelLabel = (allowCancel && display.textWidth("Cancel") > cancelKeyW - 8) ? "Back" : "Cancel";
+
+   uint8_t actionTextSize = isLarge ? 4 : 3;
+   while (actionTextSize > 2 && actionKeyH < charH(actionTextSize) + 8)
+   {
+      actionTextSize--;
+   }
+   while (actionTextSize > 2)
+   {
+      setTextSize(actionTextSize);
+      bool fitsOk = display.textWidth("OK") <= okKeyW - 12;
+      bool fitsCancel = !allowCancel || display.textWidth(cancelLabel) <= cancelKeyW - 12;
+      if (fitsOk && fitsCancel)
+      {
+         break;
+      }
+      actionTextSize--;
+   }
 
    KeyDef keys[MAX_KEYS];
    size_t keyCount = 0;
@@ -2665,6 +2720,7 @@ inline String ArduinoWithDisplay::promptTouchText(
    int16_t y1 = y0 + keyH + GAP_Y;
    int16_t y2 = y1 + keyH + GAP_Y;
    int16_t y3 = y2 + keyH + GAP_Y;
+   int16_t y4 = y3 + keyH + actionGapY;
 
    auto buildKeys = [&]()
    {
@@ -2704,18 +2760,18 @@ inline String ArduinoWithDisplay::promptTouchText(
       int16_t backW = row0StartX + row0W - backX;
       keys[keyCount++] = { backX, y2, backW, keyH, KeyAction::BACKSPACE, 0 };
 
-      int16_t row3X = row0StartX;
+      keys[keyCount++] = { row0StartX, y3, modeKeyW, keyH, KeyAction::MODE, 0 };
+      int16_t spaceX = row0StartX + modeKeyW + GAP_X;
+      keys[keyCount++] = { spaceX, y3, spaceKeyW, keyH, KeyAction::SPACE, ' ' };
+
+      int16_t actionX = row0StartX;
       if (allowCancel)
       {
-         keys[keyCount++] = { row3X, y3, cancelKeyW, keyH, KeyAction::CANCEL, 0 };
-         row3X += cancelKeyW + GAP_X;
+         keys[keyCount++] = { actionX, y4, cancelKeyW, actionKeyH, KeyAction::CANCEL, 0 };
+         actionX += cancelKeyW + actionGapX;
       }
-      keys[keyCount++] = { row3X, y3, modeKeyW, keyH, KeyAction::MODE, 0 };
-      int16_t spaceX = row3X + modeKeyW + GAP_X;
-      keys[keyCount++] = { spaceX, y3, spaceKeyW, keyH, KeyAction::SPACE, ' ' };
-      int16_t okX = spaceX + spaceKeyW + GAP_X;
       okKeyIdx = keyCount;
-      keys[keyCount++] = { okX, y3, okKeyW, keyH, KeyAction::OK, 0 };
+      keys[keyCount++] = { actionX, y4, okKeyW, actionKeyH, KeyAction::OK, 0 };
    };
 
    buildKeys();
@@ -2739,6 +2795,7 @@ inline String ArduinoWithDisplay::promptTouchText(
 
    auto drawTextBox = [&]()
    {
+      startWrite();
       display.fillRoundRect(MARGIN_X, boxY, boxW, boxH, 4, static_cast<uint16_t>(Color::BLACK));
       display.drawRoundRect(MARGIN_X, boxY, boxW, boxH, 4, static_cast<uint16_t>(Color::WHITE));
 
@@ -2755,10 +2812,12 @@ inline String ArduinoWithDisplay::promptTouchText(
       int16_t ty = boxY + (boxH - charH(keyTextSize)) / 2;
       display.setCursor(MARGIN_X + 6, ty);
       display.print(displayStr.c_str());
+      endWrite();
    };
 
    auto drawKey = [&](size_t idx, bool pressed)
    {
+      startWrite();
       const KeyDef& k = keys[idx];
       Color bg = Color::BLUE;
       Color fg = Color::WHITE;
@@ -2794,8 +2853,10 @@ inline String ArduinoWithDisplay::promptTouchText(
          fg = (value.length() > 0) ? Color::WHITE : Color::GRAY;
       }
 
-      display.fillRoundRect(k.x, k.y, k.w, k.h, 5, static_cast<uint16_t>(bg));
-      display.drawRoundRect(k.x, k.y, k.w, k.h, 5, static_cast<uint16_t>(Color::WHITE));
+      const bool isActionKey = (k.action == KeyAction::OK || k.action == KeyAction::CANCEL);
+      const int16_t cornerRadius = (isActionKey && isLarge) ? 8 : 5;
+      display.fillRoundRect(k.x, k.y, k.w, k.h, cornerRadius, static_cast<uint16_t>(bg));
+      display.drawRoundRect(k.x, k.y, k.w, k.h, cornerRadius, static_cast<uint16_t>(Color::WHITE));
 
       char labelBuf[8] = {};
       if (k.action == KeyAction::CHAR)
@@ -2833,17 +2894,16 @@ inline String ArduinoWithDisplay::promptTouchText(
       }
       else if (k.action == KeyAction::CANCEL)
       {
-         setTextSize(2);
-         strcpy(labelBuf, display.textWidth("Cancel") <= k.w - 4 ? "Cancel" : "Back");
+         strcpy(labelBuf, cancelLabel);
       }
       else if (k.action == KeyAction::OK)
       {
          strcpy(labelBuf, "OK");
       }
 
-      uint8_t labelSize = keyTextSize;
+      uint8_t labelSize = isActionKey ? actionTextSize : keyTextSize;
       setTextSize(labelSize);
-      if (labelSize > 2 && display.textWidth(labelBuf) > k.w - 4)
+      if (!isActionKey && labelSize > 2 && display.textWidth(labelBuf) > k.w - 4)
       {
          labelSize = 2;
          setTextSize(labelSize);
@@ -2855,18 +2915,22 @@ inline String ArduinoWithDisplay::promptTouchText(
       int16_t ty = k.y + (k.h - charH(labelSize)) / 2;
       display.setCursor(tx, ty);
       display.print(labelBuf);
+      endWrite();
    };
 
    auto drawAllKeys = [&]()
    {
+      startWrite();
       for (size_t i = 0; i < keyCount; i++)
       {
          drawKey(i, false);
       }
+      endWrite();
    };
 
    drawTextBox();
    drawAllKeys();
+   endWrite();
 
    lgfx::touch_point_t tp;
    while (display.getTouch(&tp) > 0)
@@ -3216,6 +3280,7 @@ inline String ArduinoWithDisplay::promptTouchNumber(
    constexpr int16_t GAP_Y = 8;
    constexpr size_t MAX_KEYS = 15;
 
+   startWrite();
    clearDisplay();
    uint8_t titleSize = headerTextSize();
    setTextSize(titleSize);
@@ -3322,6 +3387,7 @@ inline String ArduinoWithDisplay::promptTouchNumber(
 
    auto drawTextBox = [&]()
    {
+      startWrite();
       display.fillRoundRect(MARGIN_X, boxY, boxW, boxH, 6, static_cast<uint16_t>(Color::BLACK));
       display.drawRoundRect(MARGIN_X, boxY, boxW, boxH, 6, static_cast<uint16_t>(Color::WHITE));
 
@@ -3338,10 +3404,12 @@ inline String ArduinoWithDisplay::promptTouchNumber(
       int16_t ty = boxY + (boxH - charH(boxTextSize)) / 2;
       display.setCursor(MARGIN_X + 8, ty);
       display.print(displayStr.c_str());
+      endWrite();
    };
 
    auto drawKey = [&](size_t idx, bool pressed)
    {
+      startWrite();
       const KeyDef& k = keys[idx];
       Color bg = Color::BLUE;
       Color fg = Color::WHITE;
@@ -3405,6 +3473,7 @@ inline String ArduinoWithDisplay::promptTouchNumber(
       int16_t ty = k.y + (k.h - charH(labelSize)) / 2;
       display.setCursor(tx, ty);
       display.print(labelBuf);
+      endWrite();
    };
 
    drawTextBox();
@@ -3412,6 +3481,7 @@ inline String ArduinoWithDisplay::promptTouchNumber(
    {
       drawKey(i, false);
    }
+   endWrite();
 
    lgfx::touch_point_t tp;
    while (display.getTouch(&tp) > 0)
@@ -3643,6 +3713,7 @@ inline bool ArduinoWithDisplay::promptTouchYesNo(
    constexpr int16_t MARGIN_X = 12;
    constexpr int16_t GAP_Y = 16;
 
+   startWrite();
    clearDisplay();
    uint8_t titleSize = headerTextSize();
    setTextSize(titleSize);
@@ -3728,6 +3799,7 @@ inline bool ArduinoWithDisplay::promptTouchYesNo(
 
    auto drawAll = [&](HitTarget pressed)
    {
+      startWrite();
       drawCheckboxRow(yesY, "Yes", selectedYes, pressed == HitTarget::YES_BOX);
       drawCheckboxRow(noY, "No", !selectedYes, pressed == HitTarget::NO_BOX);
       if (allowCancel)
@@ -3735,9 +3807,11 @@ inline bool ArduinoWithDisplay::promptTouchYesNo(
          drawActionButton(MARGIN_X, cancelW, "Cancel", Color::DARKRED, pressed == HitTarget::CANCEL);
       }
       drawActionButton(okX, okW, "OK", Color::DARKGREEN, pressed == HitTarget::OK);
+      endWrite();
    };
 
    drawAll(HitTarget::NONE);
+   endWrite();
 
    lgfx::touch_point_t tp;
    while (display.getTouch(&tp) > 0)
