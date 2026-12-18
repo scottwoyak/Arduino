@@ -1662,12 +1662,13 @@ std::string truncateExpandedLabel(const std::string& label, uint8_t maxChars)
 ///
 /// <summary>
 /// Updates the label text for a single dynamic row in the expanded Details bar chart if
-/// it changed since the last draw. Location heading rows ("House", "Garage", "Barn")
-/// render flush-left in light gray; sub-circuit rows render indented 2 characters in gray.
+/// it changed since the last draw. Top-level rows ("House", "Garage", "Barn", and
+/// circuits without a location) render flush-left in light gray; sub-circuit rows under a
+/// location heading render indented 2 characters in gray.
 /// </summary>
 /// <param name="rowIndex">Expanded bar row index (dynamic rows 2..14).</param>
 /// <param name="label">Display label text, or empty if the row is unused.</param>
-/// <param name="isHeading">True for a location heading row; false for an indented sub-circuit row.</param>
+/// <param name="isHeading">True for a flush-left top-level row; false for an indented sub-circuit row.</param>
 ///
 void updateExpandedRowLabel(uint8_t rowIndex, const std::string& label, bool isHeading)
 {
@@ -1739,9 +1740,10 @@ float findYesterdayCircuitKwh(const std::string& location, const std::string& it
 ///
 /// <summary>
 /// Updates and renders all 15 rows of the full-screen Details bar chart: Solar, Total,
-/// and the House, Garage, and Barn total headings with the global top 10 circuits
-/// dynamically grouped underneath their respective location headings for either Today
-/// (DailyEnergy, with bracketed yesterday-at-current-time values) or live Now (Power).
+/// and the root-level groups/items (House, Garage, Barn, and circuits without a location)
+/// sorted descending by reading, with the global top 10 circuits dynamically grouped
+/// underneath their respective location headings for either Today (DailyEnergy, with
+/// bracketed yesterday-at-current-time values) or live Now (Power).
 /// </summary>
 ///
 void drawExpandedTodayDynamic()
@@ -1753,6 +1755,14 @@ void drawExpandedTodayDynamic()
       float yesterdayKwh = NAN;
       Color color = EXPANDED_SUB_COLOR;
       bool isHeading = false;
+   };
+
+   struct RootGroup
+   {
+      std::string heading;
+      float value = NAN;
+      float yesterdayKwh = NAN;
+      const std::vector<const TrackedCircuit*>* items = nullptr;
    };
 
    const bool isNow = (expandedMetric == ExpandedMetric::NOW);
@@ -1790,6 +1800,36 @@ void drawExpandedTodayDynamic()
       }
    }
 
+   std::vector<RootGroup> rootGroups;
+   rootGroups.reserve(3 + otherItems.size());
+   rootGroups.push_back({ HOUSE_LOCATION, isNow ? latestReadings.houseKw : latestReadings.houseTodayKwh, latestReadings.houseYesterdayKwh, &houseItems });
+   rootGroups.push_back({ GARAGE_LOCATION, isNow ? latestReadings.garageKw : latestReadings.garageTodayKwh, latestReadings.garageYesterdayKwh, &garageItems });
+   rootGroups.push_back({ BARN_LOCATION, isNow ? latestReadings.barnKw : latestReadings.barnTodayKwh, latestReadings.barnYesterdayKwh, &barnItems });
+
+   for (const TrackedCircuit* circuit : otherItems)
+   {
+      float yestKwh = drawYesterday ? findYesterdayCircuitKwh(circuit->location, circuit->item) : NAN;
+      rootGroups.push_back({ circuit->item, circuit->value, yestKwh, nullptr });
+   }
+
+   std::sort(
+      rootGroups.begin(),
+      rootGroups.end(),
+      [](const RootGroup& a, const RootGroup& b)
+      {
+         bool aFinite = std::isfinite(a.value);
+         bool bFinite = std::isfinite(b.value);
+         if (aFinite != bFinite)
+         {
+            return aFinite;
+         }
+         if (aFinite && a.value != b.value)
+         {
+            return a.value > b.value;
+         }
+         return a.heading < b.heading;
+      });
+
    std::array<ExpandedRowEntry, NUM_EXPANDED_BARS> rows;
    rows[EXPANDED_SOLAR_ROW] = {
       MULTI_BAR_LABELS[0],
@@ -1807,41 +1847,25 @@ void drawExpandedTodayDynamic()
    };
 
    uint8_t nextRow = EXPANDED_DYNAMIC_START;
-   auto appendGroup = [&](
-      const char* heading,
-      float totalVal,
-      float yesterdayTotalVal,
-      Color headingColor,
-      const std::vector<const TrackedCircuit*>& items)
+   for (const RootGroup& group : rootGroups)
    {
       if (nextRow < NUM_EXPANDED_BARS)
       {
-         rows[nextRow++] = { heading, totalVal, yesterdayTotalVal, headingColor, true };
+         rows[nextRow++] = { group.heading, group.value, group.yesterdayKwh, EXPANDED_GROUP_COLOR, true };
       }
 
-      for (const TrackedCircuit* circuit : items)
+      if (group.items != nullptr)
       {
-         if (nextRow >= NUM_EXPANDED_BARS)
+         for (const TrackedCircuit* circuit : *group.items)
          {
-            break;
+            if (nextRow >= NUM_EXPANDED_BARS)
+            {
+               break;
+            }
+            float yestKwh = drawYesterday ? findYesterdayCircuitKwh(circuit->location, circuit->item) : NAN;
+            rows[nextRow++] = { circuit->item, circuit->value, yestKwh, EXPANDED_SUB_COLOR, false };
          }
-         float yestKwh = drawYesterday ? findYesterdayCircuitKwh(circuit->location, circuit->item) : NAN;
-         rows[nextRow++] = { circuit->item, circuit->value, yestKwh, EXPANDED_SUB_COLOR, false };
       }
-   };
-
-   appendGroup(HOUSE_LOCATION, isNow ? latestReadings.houseKw : latestReadings.houseTodayKwh, latestReadings.houseYesterdayKwh, EXPANDED_GROUP_COLOR, houseItems);
-   appendGroup(GARAGE_LOCATION, isNow ? latestReadings.garageKw : latestReadings.garageTodayKwh, latestReadings.garageYesterdayKwh, EXPANDED_GROUP_COLOR, garageItems);
-   appendGroup(BARN_LOCATION, isNow ? latestReadings.barnKw : latestReadings.barnTodayKwh, latestReadings.barnYesterdayKwh, EXPANDED_GROUP_COLOR, barnItems);
-
-   for (const TrackedCircuit* circuit : otherItems)
-   {
-      if (nextRow >= NUM_EXPANDED_BARS)
-      {
-         break;
-      }
-      float yestKwh = drawYesterday ? findYesterdayCircuitKwh(circuit->location, circuit->item) : NAN;
-      rows[nextRow++] = { circuit->item, circuit->value, yestKwh, EXPANDED_SUB_COLOR, false };
    }
 
    if (!isNow)
