@@ -112,7 +112,7 @@
 // This sketch's own version (e.g. "1.0"); MakeVersion() appends the shared
 // LIBRARY_VERSION build number so shared library changes bump every sketch's
 // compiled VERSION without manually editing each sketch.
-const auto VERSION = MakeVersion("1.01");
+const auto VERSION = MakeVersion("1.02");
 constexpr auto SKETCH_NAME = "Temp_Differential_Monitor";
 
 // Preferences (NVS) namespace names are limited to 15 characters; SKETCH_NAME exceeds
@@ -179,6 +179,7 @@ SketchConfig SKETCH_CONFIG = {
 };
 
 InfluxConfig INFLUX_CONFIG = {
+   .context = { INFLUXDB_BUCKET_7_DAY, nullptr, nullptr },
    .promptForContext = true,
 };
 
