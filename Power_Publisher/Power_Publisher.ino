@@ -74,7 +74,7 @@
 #include "Timer.h"
 #include "WiFiSettings.h"
 
-const auto VERSION = MakeVersion("1.9");
+const auto VERSION = MakeVersion("1.10");
 constexpr auto SKETCH_NAME = "Power_Publisher";
 constexpr auto PREF_NAMESPACE = SKETCH_NAME;
 constexpr auto LEGACY_PREF_NAMESPACE = "ConsMeter";
@@ -199,19 +199,23 @@ TelemetryConfig TELEMETRY_CONFIG = {
    .publishIntervalMs = TELEMETRY_PUBLISH_INTERVAL_MS,
 };
 
-// Half-speed CPU (180/200 MHz) reduces heat while keeping MEM_CLK and SYS_CLK at full speed
-// for MIPI-DSI PSRAM refresh, 1 kHz ADC sampling, and SDIO WiFi (90/100 MHz halves the bus clocks).
+// Full-speed CPU (360/400 MHz) when the display is awake for responsive UI rendering;
+// half-speed CPU (180/200 MHz) when dimmed reduces heat while keeping MEM_CLK and SYS_CLK
+// at full speed for MIPI-DSI PSRAM refresh, 1 kHz ADC sampling, and SDIO WiFi (90/100 MHz
+// halves the bus clocks).
 #ifdef CONFIG_ESP32P4_SELECTS_REV_LESS_V3
-constexpr uint16_t CPU_FREQUENCY_MHZ = 180;
+constexpr uint16_t CPU_FULL_FREQUENCY_MHZ = 360;
+constexpr uint16_t CPU_DIM_FREQUENCY_MHZ = 180;
 #else
-constexpr uint16_t CPU_FREQUENCY_MHZ = 200;
+constexpr uint16_t CPU_FULL_FREQUENCY_MHZ = 400;
+constexpr uint16_t CPU_DIM_FREQUENCY_MHZ = 200;
 #endif
 
 SketchConfig PUBLISHER_CONFIG = {
    .sketchName = SKETCH_NAME,
    .version = VERSION,
    .preferencesNamespace = PREF_NAMESPACE,
-   .cpuFrequencyMhz = CPU_FREQUENCY_MHZ,
+   .cpuFrequencyMhz = CPU_DIM_FREQUENCY_MHZ,
    .enableOTA = true,
 };
 
@@ -2646,7 +2650,8 @@ void updateDisplay()
 ///
 /// <summary>
 /// Sets the display backlight brightness level (0.0 to 1.0), updates dimmed state,
-/// and resets the inactivity dim timer whenever the display is awake.
+/// switches CPU speed between full speed (awake) and half speed (dimmed/off), and
+/// resets the inactivity dim timer whenever the display is awake.
 /// </summary>
 /// <param name="level">Target backlight level from 0.0 (off) to 1.0 (full).</param>
 /// <param name="dimmed">True if the display is dimmed or off; false if awake.</param>
@@ -2671,6 +2676,19 @@ void setDisplayBacklight(float level, bool dimmed)
    else
    {
       sketch.arduino.displayLevel(level);
+   }
+
+   const uint16_t targetCpuMhz = dimmed ? CPU_DIM_FREQUENCY_MHZ : CPU_FULL_FREQUENCY_MHZ;
+   if (getCpuFrequencyMhz() != targetCpuMhz)
+   {
+      if (!setCpuFrequencyMhz(targetCpuMhz))
+      {
+         Logger.log(
+            "Failed to set CPU frequency to " + std::to_string(targetCpuMhz) +
+               " MHz (running at " + std::to_string(getCpuFrequencyMhz()) +
+               " MHz; supported: " + getSupportedCpuFrequencyMhz() + ")",
+            LogSeverity::WARN);
+      }
    }
 
    if (!dimmed)
