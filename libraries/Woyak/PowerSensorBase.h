@@ -50,7 +50,7 @@ public:
 
    static constexpr float DEFAULT_LINE_VOLTAGE_V = 120.0f;
    static constexpr float DEFAULT_NOISE_FLOOR_AMPS = 0.05f;
-   static constexpr float DEFAULT_COHERENT_NOISE_FLOOR_VOLTS = 0.0012f;
+   static constexpr float DEFAULT_COHERENT_NOISE_FLOOR_VOLTS = 0.0005f;
 
    ///
    /// <summary>
@@ -64,7 +64,10 @@ public:
    };
 
 protected:
-   static constexpr size_t NUM_TRACE_SLICES = 4;
+   static constexpr size_t NUM_TRACE_SLICES = 16;
+   static constexpr float COHERENT_HYSTERESIS_ON_FACTOR = 1.1f;
+   static constexpr float COHERENT_HYSTERESIS_OFF_FACTOR = 0.7f;
+   static constexpr float TRACE_STEP_RESET_VOLTS = 0.005f;
    static constexpr float LOAD_SIGN_LOCK_WATTS = 50.0f;
    static constexpr float DERIVED_POLARITY_MIN_WATTS = 50.0f;
    static constexpr float DERIVED_POLARITY_MIN_RATIO = 0.06f;
@@ -243,6 +246,7 @@ protected:
       bool hasRealPower = false;
       bool connected = false;
       bool latchedConnected = false;
+      bool aboveNoiseFloor = false;
    };
 
    ///
@@ -329,6 +333,7 @@ protected:
       float watts = 0.0f;
       float reactiveVars = 0.0f;
       bool connected = false;
+      bool aboveNoiseFloor = false;
    };
 
    ///
@@ -518,9 +523,10 @@ protected:
    /// <summary>
    /// Returns true if a channel's smoothed reading falls below the active noise floor.
    /// When synchronous real-power sensing is active, checks both the absolute current floor
-   /// and the 60 Hz coherent CT sensor voltage derived from the smoothed (P, Q) phasor so
-   /// broadband ADC noise on idle high-current CTs is rejected without suppressing small real
-   /// loads or reactive standby loads.
+   /// and the 60 Hz coherent CT sensor voltage derived from the smoothed (P, Q) phasor with
+   /// hysteresis (COHERENT_HYSTERESIS_ON_FACTOR to leave zero, COHERENT_HYSTERESIS_OFF_FACTOR
+   /// to drop back to zero) so broadband ADC noise on idle high-current CTs is rejected
+   /// without suppressing small real loads or flickering near the cutoff.
    /// </summary>
    /// <param name="ch">Channel state.</param>
    /// <param name="avgAmps">Smoothed wideband RMS current in Amps.</param>
@@ -550,8 +556,52 @@ protected:
          return false;
       }
 
+      float thresholdVolts = _coherentNoiseFloorVolts *
+         (ch.aboveNoiseFloor ? COHERENT_HYSTERESIS_OFF_FACTOR : COHERENT_HYSTERESIS_ON_FACTOR);
       float coherentVolts = std::hypot(avgSignedWatts, avgSignedVars) / wattsPerVolt;
-      return coherentVolts < _coherentNoiseFloorVolts;
+      return coherentVolts < thresholdVolts;
+   }
+
+   ///
+   /// <summary>
+   /// Returns true when a newly captured slice deviates from the channel's smoothed trace
+   /// by at least TRACE_STEP_RESET_VOLTS at the CT sensor input, indicating a real load
+   /// step change that should reset the smoothing window for immediate responsiveness.
+   /// </summary>
+   /// <param name="ch">Channel state containing the current trace history.</param>
+   /// <param name="sliceAmps">New slice wideband RMS current in Amps.</param>
+   /// <param name="hasRealPower">True if synchronous real/reactive power sensing is active.</param>
+   /// <param name="sliceSignedWatts">New slice signed real power in Watts (120V per-leg basis).</param>
+   /// <param name="sliceSignedVars">New slice signed reactive power in VAR (120V per-leg basis).</param>
+   /// <returns>True if the trace buffer should be reset before recording the new slice.</returns>
+   ///
+   bool _isStepChange(
+      const ChannelState* ch,
+      float sliceAmps,
+      bool hasRealPower,
+      float sliceSignedWatts,
+      float sliceSignedVars) const
+   {
+      ASSERT(ch != nullptr);
+
+      if (ch->traceCount == 0 || ch->ampsPerVolt <= 0.0f)
+      {
+         return false;
+      }
+
+      float avgAmps = 0.0f;
+      float avgWatts = 0.0f;
+      float avgVars = 0.0f;
+      _computeSmoothedPhasor(ch, &avgAmps, &avgWatts, &avgVars);
+
+      if (hasRealPower && ch->hasRealPower && _lineVoltageV > 0.0f)
+      {
+         float wattsPerVolt = _lineVoltageV * ch->ampsPerVolt;
+         float deltaVa = std::hypot(sliceSignedWatts - avgWatts, sliceSignedVars - avgVars);
+         return (deltaVa / wattsPerVolt) >= TRACE_STEP_RESET_VOLTS;
+      }
+
+      return (std::fabs(sliceAmps - avgAmps) / ch->ampsPerVolt) >= TRACE_STEP_RESET_VOLTS;
    }
 
    ///
@@ -621,6 +671,7 @@ protected:
    /// <param name="outAmps">Receives derived RMS current in Amps.</param>
    /// <param name="outWatts">Receives derived real power in Watts.</param>
    /// <param name="outVars">Receives derived reactive power in VAR.</param>
+   /// <param name="aboveNoiseFloor">In/out hysteresis state tracking whether the derived channel is currently above the noise floor.</param>
    /// <returns>True if both physical CTs have active real-power readings and derivation succeeded.</returns>
    ///
    bool _deriveMissingHotLeg(
@@ -628,13 +679,15 @@ protected:
       ChannelState* whiteCh,
       float* outAmps,
       float* outWatts,
-      float* outVars)
+      float* outVars,
+      bool* aboveNoiseFloor)
    {
       ASSERT(hotCh != nullptr);
       ASSERT(whiteCh != nullptr);
       ASSERT(outAmps != nullptr);
       ASSERT(outWatts != nullptr);
       ASSERT(outVars != nullptr);
+      ASSERT(aboveNoiseFloor != nullptr);
 
       if (!hotCh->connected || hotCh->traceCount == 0 || !hotCh->hasRealPower ||
           !whiteCh->connected || whiteCh->traceCount == 0 || !whiteCh->hasRealPower)
@@ -642,6 +695,7 @@ protected:
          *outAmps = 0.0f;
          *outWatts = 0.0f;
          *outVars = 0.0f;
+         *aboveNoiseFloor = false;
          return false;
       }
 
@@ -746,18 +800,22 @@ protected:
 
       float refApv = hotCh->ampsPerVolt > whiteCh->ampsPerVolt ? hotCh->ampsPerVolt : whiteCh->ampsPerVolt;
       float wattsPerVolt = _lineVoltageV * refApv;
+      float thresholdVolts = _coherentNoiseFloorVolts *
+         (*aboveNoiseFloor ? COHERENT_HYSTERESIS_OFF_FACTOR : COHERENT_HYSTERESIS_ON_FACTOR);
       bool belowCoherentFloor = (_coherentNoiseFloorVolts > 0.0f && wattsPerVolt > 0.0f)
-         ? ((vaM / wattsPerVolt) < _coherentNoiseFloorVolts)
+         ? ((vaM / wattsPerVolt) < thresholdVolts)
          : false;
 
       if (derivedAmps < _noiseFloorAmps || belowCoherentFloor)
       {
+         *aboveNoiseFloor = false;
          *outAmps = 0.0f;
          *outWatts = 0.0f;
          *outVars = 0.0f;
       }
       else
       {
+         *aboveNoiseFloor = true;
          *outAmps = derivedAmps;
          *outWatts = derivedWatts;
          *outVars = derivedVars;
@@ -799,11 +857,13 @@ protected:
 
          if (_isBelowNoiseFloor(ch, avgAmps, avgSignedWatts, avgSignedVars))
          {
+            ch.aboveNoiseFloor = false;
             ch.latchedAmps = 0.0f;
             ch.latchedWatts = 0.0f;
          }
          else
          {
+            ch.aboveNoiseFloor = true;
             ch.latchedAmps = avgAmps;
             ch.latchedWatts = _resolveLatchedWatts(ch, avgAmps, avgSignedWatts);
          }
@@ -812,10 +872,18 @@ protected:
       for (size_t i = 0; i < _numChannels; i++)
       {
          ChannelState& targetCh = _channels[i];
-         if (targetCh.connected ||
-             targetCh.isSolar ||
+         if (targetCh.connected)
+         {
+            if (!targetCh.latchedConnected)
+            {
+               targetCh.aboveNoiseFloor = false;
+            }
+            continue;
+         }
+         if (targetCh.isSolar ||
              (targetCh.splitRole != SplitPhaseRole::RED && targetCh.splitRole != SplitPhaseRole::BLACK))
          {
+            targetCh.aboveNoiseFloor = false;
             continue;
          }
 
@@ -853,6 +921,7 @@ protected:
 
          if (hotIdx < 0 || whiteIdx < 0)
          {
+            targetCh.aboveNoiseFloor = false;
             continue;
          }
 
@@ -864,7 +933,8 @@ protected:
                 &_channels[static_cast<size_t>(whiteIdx)],
                 &derivedAmps,
                 &derivedWatts,
-                &derivedVars))
+                &derivedVars,
+                &targetCh.aboveNoiseFloor))
          {
             targetCh.isDerived = true;
             targetCh.latchedConnected = true;
@@ -885,7 +955,8 @@ protected:
             &_channels[derived.whiteChannel],
             &derived.amps,
             &derived.watts,
-            &derived.reactiveVars);
+            &derived.reactiveVars,
+            &derived.aboveNoiseFloor);
       }
    }
 
@@ -964,6 +1035,8 @@ protected:
       float cleanSignedWatts = (connected && hasRealPower && sliceAmps > 0.0f) ? signedRealWatts : 0.0f;
       float cleanReactiveVars = (connected && hasRealPower && sliceAmps > 0.0f) ? signedReactiveVars : 0.0f;
 
+      bool realPowerModeChanged = ch.hasRealPower != hasRealPower;
+
       ch.dcVolts = meanVolts;
       ch.connected = connected;
       ch.rmsVolts = connected ? rmsVolts : 0.0f;
@@ -977,6 +1050,12 @@ protected:
          if (ch.traceCount > windowSlices)
          {
             ch.traceCount = windowSlices;
+         }
+         if (realPowerModeChanged ||
+             (ch.traceCount > 0 && _isStepChange(&ch, sliceAmps, hasRealPower, cleanSignedWatts, cleanReactiveVars)))
+         {
+            ch.traceCount = 0;
+            ch.traceWriteIndex = 0;
          }
          ch.traceWriteIndex = ch.traceWriteIndex % windowSlices;
          ch.traceAmps[ch.traceWriteIndex] = sliceAmps;
@@ -992,6 +1071,7 @@ protected:
       {
          ch.traceCount = 0;
          ch.traceWriteIndex = 0;
+         ch.aboveNoiseFloor = false;
       }
 
       if (latchImmediately)
@@ -999,6 +1079,7 @@ protected:
          if (!connected || ch.traceCount == 0)
          {
             ch.loadSign = 0;
+            ch.aboveNoiseFloor = false;
             ch.latchedAmps = 0.0f;
             ch.latchedWatts = 0.0f;
             ch.latchedConnected = false;
@@ -1014,11 +1095,13 @@ protected:
 
          if (_isBelowNoiseFloor(ch, avgAmps, avgSignedWatts, avgSignedVars))
          {
+            ch.aboveNoiseFloor = false;
             ch.latchedAmps = 0.0f;
             ch.latchedWatts = 0.0f;
          }
          else
          {
+            ch.aboveNoiseFloor = true;
             ch.latchedAmps = avgAmps;
             ch.latchedWatts = _resolveLatchedWatts(ch, avgAmps, avgSignedWatts);
          }

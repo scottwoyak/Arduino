@@ -74,7 +74,7 @@
 #include "Timer.h"
 #include "WiFiSettings.h"
 
-const auto VERSION = MakeVersion("1.10");
+const auto VERSION = MakeVersion("1.11s");
 constexpr auto SKETCH_NAME = "Power_Publisher";
 constexpr auto PREF_NAMESPACE = SKETCH_NAME;
 constexpr auto LEGACY_PREF_NAMESPACE = "ConsMeter";
