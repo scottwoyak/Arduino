@@ -18,8 +18,8 @@
 //   TempSensor on each channel (BME280, HDC302x, SHT4x, SHT3x, MCP9808, MS5837):
 //   - Channel 0: Supply
 //   - Channel 1: Return
-//   - Channel 2: Tank
-//   - Channel 3: Ambient
+//   - Channel 2: Ambient
+//   - Channel 3: Tank
 // - All sensors are optional; any or all sensors (or the multiplexor itself) may be
 //   missing without failing startup. InfluxDB points and Telemetry topics are only
 //   created for sensors detected at boot, and Delta (Supply - Return) is only created
@@ -45,8 +45,8 @@
 //   different channels):
 //   - Channel 0: Supply pipe sensor
 //   - Channel 1: Return pipe sensor
-//   - Channel 2: Tank temperature sensor
-//   - Channel 3: Ambient temperature sensor
+//   - Channel 2: Ambient temperature sensor
+//   - Channel 3: Tank temperature sensor
 // - Status LED: onboard WS2812 NeoPixel (no external LED).
 //
 // Outputs:
@@ -54,8 +54,8 @@
 //   - <Site>/HVAC/<Location>/Supply/Temperature  (F, Channel 0)
 //   - <Site>/HVAC/<Location>/Return/Temperature  (F, Channel 1)
 //   - <Site>/HVAC/<Location>/Delta/Temperature   (F, Supply - Return, when both present)
-//   - <Site>/HVAC/<Location>/Tank/Temperature    (F, Channel 2)
-//   - <Site>/HVAC/<Location>/Ambient/Temperature (F, Channel 3)
+//   - <Site>/HVAC/<Location>/Tank/Temperature    (F, Channel 3)
+//   - <Site>/HVAC/<Location>/Ambient/Temperature (F, Channel 2)
 // - Serial: initialization status, resolved site/location, and per-channel detected
 //   sensor types and addresses.
 //
@@ -112,7 +112,7 @@
 // This sketch's own version (e.g. "1.0"); MakeVersion() appends the shared
 // LIBRARY_VERSION build number so shared library changes bump every sketch's
 // compiled VERSION without manually editing each sketch.
-const auto VERSION = MakeVersion("1.02");
+const auto VERSION = MakeVersion("1.03");
 constexpr auto SKETCH_NAME = "Temp_Differential_Monitor";
 
 // Preferences (NVS) namespace names are limited to 15 characters; SKETCH_NAME exceeds
@@ -153,8 +153,8 @@ struct ChannelConfig
 constexpr std::array<ChannelConfig, NUM_SENSORS> CHANNEL_CONFIGS = { {
    { 0, "Supply", "Time-averaged supply pipe temperature" },
    { 1, "Return", "Time-averaged return pipe temperature" },
-   { 2, "Tank", "Time-averaged tank temperature" },
-   { 3, "Ambient", "Time-averaged ambient temperature" },
+   { 3, "Tank", "Time-averaged tank temperature" },
+   { 2, "Ambient", "Time-averaged ambient temperature" },
 } };
 
 constexpr auto ITEM_DELTA = "Delta";
