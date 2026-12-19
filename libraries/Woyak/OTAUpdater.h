@@ -65,16 +65,6 @@ public:
 
    ///
    /// <summary>
-   /// Invoked when a pushed update is staged across a restart so the download can run on
-   /// a clean boot, just before ESP.restart() is called.
-   /// </summary>
-   /// <param name="newVersion">The version queued to install on the next boot.</param>
-   ///
-   virtual void onUpdateRestarting(const char* newVersion)
-   {}
-
-   ///
-   /// <summary>
    /// Invoked when a detected update downloads and installs successfully, just before
    /// the device restarts to apply it.
    /// </summary>
@@ -94,30 +84,6 @@ public:
    virtual void onLogMessage(const char* message)
    {}
 };
-
-/// <summary>Magic marker confirming RTC-staged OTA metadata was written prior to restart.</summary>
-static constexpr uint32_t _OTA_STAGED_MAGIC = 0x574F594FUL;
-
-/// <summary>Maximum length (including NUL terminator) of a staged OTA firmware URL in RTC RAM.</summary>
-static constexpr size_t _OTA_STAGED_URL_CAPACITY = 256;
-
-/// <summary>Maximum length (including NUL terminator) of a staged OTA version string in RTC RAM.</summary>
-static constexpr size_t _OTA_STAGED_VERSION_CAPACITY = 32;
-
-/// <summary>Maximum length (including NUL terminator) of a staged OTA firmware name in RTC RAM.</summary>
-static constexpr size_t _OTA_STAGED_NAME_CAPACITY = 96;
-
-/// <summary>Guards RTC-staged OTA fields against uninitialized memory after power-on/brownout resets.</summary>
-RTC_NOINIT_ATTR static uint32_t _ota_stagedMagic;
-
-/// <summary>Firmware download URL staged across a clean restart for OTA installation.</summary>
-RTC_NOINIT_ATTR static char _ota_stagedUrl[_OTA_STAGED_URL_CAPACITY];
-
-/// <summary>Firmware version string staged across a clean restart for OTA logging.</summary>
-RTC_NOINIT_ATTR static char _ota_stagedVersion[_OTA_STAGED_VERSION_CAPACITY];
-
-/// <summary>Firmware name staged across a clean restart for OTA logging.</summary>
-RTC_NOINIT_ATTR static char _ota_stagedName[_OTA_STAGED_NAME_CAPACITY];
 
 ///
 /// <summary>
@@ -178,9 +144,6 @@ private:
 
    /// <summary>True once an update has been requested and is waiting for loop() to run it.</summary>
    bool _updateRequested = false;
-
-   /// <summary>If true, stage the update in RTC RAM and reboot before downloading so TLS gets a clean heap.</summary>
-   bool _restartBeforeUpdate = false;
 
    /// <summary>Version being installed, as reported by the push request.</summary>
    std::string _availableVersion;
@@ -388,10 +351,10 @@ public:
    /// </summary>
    /// <param name="handler">Handler to notify.</param>
    ///
-   void setHandler(OTAUpdateEventHandler* handler)
-   {
-	  _handler = handler;
-   }
+	void setHandler(OTAUpdateEventHandler* handler)
+	{
+		_handler = handler;
+	}
 
 	///
 	/// <summary>
@@ -402,125 +365,6 @@ public:
 	void setStatus(IStatus* status)
 	{
 		_status = status;
-	}
-
-	///
-	/// <summary>
-	/// Configures whether loop() should stage requested updates into RTC memory and reboot
-	/// into a minimal OTA-only boot before downloading, rather than downloading in-place.
-	/// </summary>
-	/// <param name="restartBeforeUpdate">True to stage updates across a clean restart.</param>
-	///
-	void setRestartBeforeUpdate(bool restartBeforeUpdate)
-	{
-		_restartBeforeUpdate = restartBeforeUpdate;
-	}
-
-	///
-	/// <summary>
-	/// Returns whether a firmware update was staged in RTC memory prior to this restart.
-	/// Returns false on power-on/brownout resets where RTC memory contents are uninitialized.
-	/// </summary>
-	/// <returns>True if a valid staged OTA update is pending for this boot.</returns>
-	///
-	static bool hasStagedUpdate()
-	{
-		return !Util::isPowerLossResetReason() &&
-			_ota_stagedMagic == _OTA_STAGED_MAGIC &&
-			_ota_stagedUrl[0] != '\0';
-	}
-
-	///
-	/// <summary>
-	/// Clears any staged OTA update stored in RTC memory.
-	/// </summary>
-	///
-	static void clearStagedUpdate()
-	{
-		_ota_stagedMagic = 0;
-		_ota_stagedUrl[0] = '\0';
-		_ota_stagedVersion[0] = '\0';
-		_ota_stagedName[0] = '\0';
-	}
-
-	///
-	/// <summary>
-	/// Stores a firmware update request in RTC memory so it survives a clean ESP.restart()
-	/// and can be executed early in the next boot before sketch initialization runs.
-	/// </summary>
-	/// <param name="url">URL of the firmware binary to download.</param>
-	/// <param name="version">Optional version string for logging.</param>
-	/// <param name="name">Optional firmware name for logging.</param>
-	/// <returns>True if the update metadata fit in RTC memory and was staged; otherwise false.</returns>
-	///
-	static bool stageUpdate(const char* url, const char* version = nullptr, const char* name = nullptr)
-	{
-		if (url == nullptr || *url == '\0')
-		{
-			return false;
-		}
-
-		size_t urlLen = strlen(url);
-		if (urlLen >= _OTA_STAGED_URL_CAPACITY)
-		{
-			return false;
-		}
-
-		memcpy(_ota_stagedUrl, url, urlLen + 1);
-
-		if (version != nullptr && *version != '\0')
-		{
-			strncpy(_ota_stagedVersion, version, _OTA_STAGED_VERSION_CAPACITY - 1);
-			_ota_stagedVersion[_OTA_STAGED_VERSION_CAPACITY - 1] = '\0';
-		}
-		else
-		{
-			_ota_stagedVersion[0] = '\0';
-		}
-
-		if (name != nullptr && *name != '\0')
-		{
-			strncpy(_ota_stagedName, name, _OTA_STAGED_NAME_CAPACITY - 1);
-			_ota_stagedName[_OTA_STAGED_NAME_CAPACITY - 1] = '\0';
-		}
-		else
-		{
-			_ota_stagedName[0] = '\0';
-		}
-
-		_ota_stagedMagic = _OTA_STAGED_MAGIC;
-		return true;
-	}
-
-	///
-	/// <summary>
-	/// Retrieves and immediately clears any staged OTA update stored in RTC memory.
-	/// Clearing before starting WiFi/download guarantees a crash or power loss cannot
-	/// cause a boot loop.
-	/// </summary>
-	/// <param name="url">Receives the staged firmware download URL.</param>
-	/// <param name="version">Receives the staged firmware version (may be empty).</param>
-	/// <param name="name">Receives the staged firmware name (may be empty).</param>
-	/// <returns>True if a staged update was present and retrieved; otherwise false.</returns>
-	///
-	static bool takeStagedUpdate(std::string& url, std::string& version, std::string& name)
-	{
-		if (!hasStagedUpdate())
-		{
-			clearStagedUpdate();
-			return false;
-		}
-
-		_ota_stagedUrl[_OTA_STAGED_URL_CAPACITY - 1] = '\0';
-		_ota_stagedVersion[_OTA_STAGED_VERSION_CAPACITY - 1] = '\0';
-		_ota_stagedName[_OTA_STAGED_NAME_CAPACITY - 1] = '\0';
-
-		url = _ota_stagedUrl;
-		version = _ota_stagedVersion;
-		name = _ota_stagedName;
-
-		clearStagedUpdate();
-		return !url.empty();
 	}
 
 	///
@@ -609,28 +453,6 @@ public:
 		if (!_hasDownloadPartition())
 		{
 			_reportMissingPartitionAndHalt();
-		}
-
-		if (_restartBeforeUpdate && stageUpdate(_firmwareUrl.c_str(), _availableVersion.c_str(), _firmwareName.c_str()))
-		{
-			_log((std::string("Restarting to update firmware to ") + _availableVersion).c_str());
-			if (_handler != nullptr)
-			{
-				_handler->onUpdateRestarting(_availableVersion.c_str());
-			}
-			if (_status != nullptr)
-			{
-				_status->setStatus(Status::RESTARTING);
-			}
-			if (Util::onResetting != nullptr)
-			{
-				Util::onResetting();
-			}
-			else if (_status != nullptr)
-			{
-				delay(100);
-			}
-			ESP.restart();
 		}
 
 		if (_handler != nullptr)
