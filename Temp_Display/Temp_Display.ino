@@ -12,6 +12,9 @@
 #include <Arduino.h>
 #include <Wire.h>
 
+// Include size 4 (VALUE_SIZE below) in addition to the default sizes 2 and 3.
+#define TEXT_SIZE_4
+
 #include "ArduinoBoard.h"
 
 #ifndef ARDUINO_DISPLAY_SUPPORTED
