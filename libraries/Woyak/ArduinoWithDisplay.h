@@ -2603,7 +2603,6 @@ inline String ArduinoWithDisplay::promptTouchText(
 
    constexpr int16_t MARGIN_X = 6;
    constexpr int16_t GAP_X = 4;
-   constexpr int16_t GAP_Y = 4;
    constexpr size_t MAX_KEYS = 34;
 
    startWrite();
@@ -2614,8 +2613,18 @@ inline String ArduinoWithDisplay::promptTouchText(
    _printlnWrapped(title, MARGIN_X, width() - 2 * MARGIN_X, Color::HEADING, Color::BLACK);
 
    const bool isLarge = height() >= LARGE_DISPLAY_MIN_HEIGHT;
+   const bool isTall = height() >= 600;
+   const bool isMedium = height() >= 480;
    uint8_t keyTextSize = isLarge ? 3 : 2;
-   int16_t boxY = getCursorY() + 2;
+   uint8_t boxTextSize = keyTextSize + 1;
+
+   const int16_t headerBoxGap = isTall ? 24 : (isMedium ? 16 : (isLarge ? 8 : 4));
+   const int16_t boxKbGap = isTall ? 24 : (isMedium ? 16 : (isLarge ? 10 : 6));
+   const int16_t rowGapY = isTall ? 12 : (isMedium ? 8 : (isLarge ? 6 : 4));
+   const int16_t actionGapY = isTall ? 40 : (isMedium ? 24 : (isLarge ? 16 : 8));
+   const int16_t actionGapX = isLarge ? 8 : GAP_X;
+
+   int16_t boxY = getCursorY() + headerBoxGap;
    setTextSize(keyTextSize);
    int16_t clearKeyW = display.textWidth("Clear") + 16;
    if (clearKeyW > width() / 3)
@@ -2625,15 +2634,12 @@ inline String ArduinoWithDisplay::promptTouchText(
    }
    int16_t boxW = width() - 2 * MARGIN_X - clearKeyW - GAP_X;
    int16_t clearKeyX = MARGIN_X + boxW + GAP_X;
-   int16_t boxH = isLarge ? (charH(keyTextSize) + 18) : (charH(keyTextSize) + 10);
+   int16_t boxH = isLarge ? (charH(boxTextSize) + 18) : (charH(boxTextSize) + 10);
 
-   const int16_t actionGapY = isLarge ? 16 : 6;
-   const int16_t actionGapX = isLarge ? 8 : GAP_X;
-
-   int16_t kbTopY = boxY + boxH + 6;
+   int16_t kbTopY = boxY + boxH + boxKbGap;
    int16_t availH = height() - kbTopY - 4;
-   int16_t rowsAvailH = availH - 3 * GAP_Y - actionGapY;
-   int16_t keyH = rowsAvailH / 5;
+   int16_t rowsAvailH = availH - 4 * rowGapY - actionGapY;
+   int16_t keyH = rowsAvailH / 6;
    int16_t maxKeyH = isLarge ? 54 : 38;
    if (keyH > maxKeyH)
    {
@@ -2649,7 +2655,7 @@ inline String ArduinoWithDisplay::promptTouchText(
    }
 
    int16_t maxActionKeyH = isLarge ? 72 : 44;
-   int16_t actionKeyH = rowsAvailH - 4 * keyH;
+   int16_t actionKeyH = rowsAvailH - 5 * keyH;
    if (actionKeyH > maxActionKeyH)
    {
       actionKeyH = maxActionKeyH;
@@ -2667,12 +2673,8 @@ inline String ArduinoWithDisplay::promptTouchText(
    int16_t row1W = 9 * stdKeyW + 8 * GAP_X;
    int16_t row1StartX = (width() - row1W) / 2;
 
-   int16_t row2LettersW = 7 * stdKeyW + 6 * GAP_X;
-   int16_t sideKeyW = (row0W - row2LettersW - 2 * GAP_X) / 2;
-   int16_t row2LettersStartX = row0StartX + sideKeyW + GAP_X;
-
-   int16_t modeKeyW = sideKeyW;
-   int16_t spaceKeyW = row0W - modeKeyW - GAP_X;
+   int16_t modKeyW = (row0W - 2 * GAP_X) / 3;
+   int16_t modRightW = row0W - 2 * modKeyW - 2 * GAP_X;
 
    int16_t cancelKeyW = allowCancel ? (row0W - actionGapX) / 2 : 0;
    int16_t okKeyW = allowCancel ? (row0W - cancelKeyW - actionGapX) : row0W;
@@ -2708,13 +2710,14 @@ inline String ArduinoWithDisplay::promptTouchText(
 
    static constexpr const char* NUM_ROW0 = "1234567890";
    static constexpr const char* NUM_ROW1 = "-/:;()$&@";
-   static constexpr const char* NUM_ROW2 = ".,?!'\"#";
+   static constexpr const char* NUM_ROW2 = "_.,?!'\"#";
 
    int16_t y0 = kbTopY;
-   int16_t y1 = y0 + keyH + GAP_Y;
-   int16_t y2 = y1 + keyH + GAP_Y;
-   int16_t y3 = y2 + keyH + GAP_Y;
-   int16_t y4 = y3 + keyH + actionGapY;
+   int16_t y1 = y0 + keyH + rowGapY;
+   int16_t y2 = y1 + keyH + rowGapY;
+   int16_t y3 = y2 + keyH + rowGapY;
+   int16_t y4 = y3 + keyH + rowGapY;
+   int16_t y5 = y4 + keyH + actionGapY;
 
    auto buildKeys = [&]()
    {
@@ -2722,6 +2725,9 @@ inline String ArduinoWithDisplay::promptTouchText(
       const char* r0 = numberMode ? NUM_ROW0 : ALPHA_ROW0;
       const char* r1 = numberMode ? NUM_ROW1 : ALPHA_ROW1;
       const char* r2 = numberMode ? NUM_ROW2 : ALPHA_ROW2;
+      const size_t r2Count = numberMode ? 8 : 7;
+      const int16_t r2W = static_cast<int16_t>(r2Count) * stdKeyW + static_cast<int16_t>(r2Count - 1) * GAP_X;
+      const int16_t r2StartX = (width() - r2W) / 2;
 
       clearKeyIdx = keyCount;
       keys[keyCount++] = { clearKeyX, boxY, clearKeyW, boxH, KeyAction::CLEAR, 0 };
@@ -2736,36 +2742,25 @@ inline String ArduinoWithDisplay::promptTouchText(
          keys[keyCount++] = { static_cast<int16_t>(row1StartX + static_cast<int16_t>(i) * (stdKeyW + GAP_X)), y1, stdKeyW, keyH, KeyAction::CHAR, r1[i] };
       }
 
-      if (numberMode)
+      for (size_t i = 0; i < r2Count; i++)
       {
-         keys[keyCount++] = { row0StartX, y2, sideKeyW, keyH, KeyAction::CHAR, '_' };
-      }
-      else
-      {
-         keys[keyCount++] = { row0StartX, y2, sideKeyW, keyH, KeyAction::SHIFT, 0 };
+         keys[keyCount++] = { static_cast<int16_t>(r2StartX + static_cast<int16_t>(i) * (stdKeyW + GAP_X)), y2, stdKeyW, keyH, KeyAction::CHAR, r2[i] };
       }
 
-      for (size_t i = 0; i < 7; i++)
-      {
-         keys[keyCount++] = { static_cast<int16_t>(row2LettersStartX + static_cast<int16_t>(i) * (stdKeyW + GAP_X)), y2, stdKeyW, keyH, KeyAction::CHAR, r2[i] };
-      }
+      keys[keyCount++] = { row0StartX, y3, row0W, keyH, KeyAction::SPACE, ' ' };
 
-      int16_t backX = row2LettersStartX + 7 * stdKeyW + 7 * GAP_X;
-      int16_t backW = row0StartX + row0W - backX;
-      keys[keyCount++] = { backX, y2, backW, keyH, KeyAction::BACKSPACE, 0 };
-
-      keys[keyCount++] = { row0StartX, y3, modeKeyW, keyH, KeyAction::MODE, 0 };
-      int16_t spaceX = row0StartX + modeKeyW + GAP_X;
-      keys[keyCount++] = { spaceX, y3, spaceKeyW, keyH, KeyAction::SPACE, ' ' };
+      keys[keyCount++] = { row0StartX, y4, modKeyW, keyH, KeyAction::SHIFT, 0 };
+      keys[keyCount++] = { static_cast<int16_t>(row0StartX + modKeyW + GAP_X), y4, modKeyW, keyH, KeyAction::MODE, 0 };
+      keys[keyCount++] = { static_cast<int16_t>(row0StartX + 2 * (modKeyW + GAP_X)), y4, modRightW, keyH, KeyAction::BACKSPACE, 0 };
 
       int16_t actionX = row0StartX;
       if (allowCancel)
       {
-         keys[keyCount++] = { actionX, y4, cancelKeyW, actionKeyH, KeyAction::CANCEL, 0 };
+         keys[keyCount++] = { actionX, y5, cancelKeyW, actionKeyH, KeyAction::CANCEL, 0 };
          actionX += cancelKeyW + actionGapX;
       }
       okKeyIdx = keyCount;
-      keys[keyCount++] = { actionX, y4, okKeyW, actionKeyH, KeyAction::OK, 0 };
+      keys[keyCount++] = { actionX, y5, okKeyW, actionKeyH, KeyAction::OK, 0 };
    };
 
    buildKeys();
@@ -2793,19 +2788,22 @@ inline String ArduinoWithDisplay::promptTouchText(
       display.fillRoundRect(MARGIN_X, boxY, boxW, boxH, 4, static_cast<uint16_t>(Color::BLACK));
       display.drawRoundRect(MARGIN_X, boxY, boxW, boxH, 4, static_cast<uint16_t>(Color::WHITE));
 
-      setTextSize(keyTextSize);
-      display.setTextColor(static_cast<uint16_t>(Color::VALUE), static_cast<uint16_t>(Color::BLACK));
+      setTextSize(boxTextSize);
 
-      String displayStr = value + "_";
-      int16_t maxTextW = boxW - 12;
-      while (displayStr.length() > 1 && display.textWidth(displayStr.c_str()) > maxTextW)
+      int16_t cursorW = display.textWidth("_");
+      int16_t maxTextW = boxW - 12 - cursorW;
+      String visibleValue = value;
+      while (visibleValue.length() > 0 && display.textWidth(visibleValue.c_str()) > maxTextW)
       {
-         displayStr.remove(0, 1);
+         visibleValue.remove(0, 1);
       }
 
-      int16_t ty = boxY + (boxH - charH(keyTextSize)) / 2;
+      int16_t ty = boxY + (boxH - charH(boxTextSize)) / 2;
       display.setCursor(MARGIN_X + 6, ty);
-      display.print(displayStr.c_str());
+      display.setTextColor(static_cast<uint16_t>(Color::VALUE), static_cast<uint16_t>(Color::BLACK));
+      display.print(visibleValue.c_str());
+      display.setTextColor(static_cast<uint16_t>(Color::DARKGRAY), static_cast<uint16_t>(Color::BLACK));
+      display.print("_");
       endWrite();
    };
 
@@ -2831,7 +2829,15 @@ inline String ArduinoWithDisplay::promptTouchText(
       }
       else if (k.action == KeyAction::SHIFT)
       {
-         bg = (shifted || capsLock) ? Color::DARKCYAN : Color::DARKSLATEGRAY;
+         if (numberMode)
+         {
+            bg = Color::DARKSLATEGRAY;
+            fg = Color::GRAY;
+         }
+         else
+         {
+            bg = (shifted || capsLock) ? Color::DARKCYAN : Color::DARKSLATEGRAY;
+         }
       }
       else if (k.action == KeyAction::MODE)
       {
@@ -3135,27 +3141,37 @@ inline String ArduinoWithDisplay::promptTouchText(
          }
          else if (k.action == KeyAction::SHIFT)
          {
-            if (!shifted && !capsLock)
+            if (numberMode)
             {
-               shifted = true;
-            }
-            else if (shifted && !capsLock)
-            {
-               capsLock = true;
-               shifted = false;
+               drawKey(idx, false);
             }
             else
             {
-               capsLock = false;
-               shifted = false;
+               if (!shifted && !capsLock)
+               {
+                  shifted = true;
+               }
+               else if (shifted && !capsLock)
+               {
+                  capsLock = true;
+                  shifted = false;
+               }
+               else
+               {
+                  capsLock = false;
+                  shifted = false;
+               }
+               drawAllKeys();
             }
-            drawAllKeys();
          }
          else if (k.action == KeyAction::MODE)
          {
             numberMode = !numberMode;
             buildKeys();
+            startWrite();
+            display.fillRect(row0StartX, y2, row0W, keyH, static_cast<uint16_t>(Color::BLACK));
             drawAllKeys();
+            endWrite();
          }
          else if (k.action == KeyAction::CANCEL)
          {
