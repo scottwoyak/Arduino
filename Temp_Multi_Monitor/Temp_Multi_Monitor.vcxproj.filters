@@ -15,10 +15,10 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="Temp_Differential_Monitor.ino" />
+    <ClCompile Include="Temp_Multi_Monitor.ino" />
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="__vm\.Temp_Differential_Monitor.vsarduino.h">
+    <ClInclude Include="__vm\.Temp_Multi_Monitor.vsarduino.h">
       <Filter>Header Files</Filter>
     </ClInclude>
   </ItemGroup>

@@ -753,10 +753,6 @@
     <Platform Solution="*|Any CPU" Project="ARM" />
     <Deploy />
   </Project>
-  <Project Path="Temp_Differential_Monitor/Temp_Differential_Monitor.vcxproj">
-    <Platform Solution="*|Any CPU" Project="ARM" />
-    <Deploy />
-  </Project>
   <Project Path="Temp_Display/Temp_Display.vcxproj">
     <Platform Solution="*|Any CPU" Project="ARM" />
     <Deploy Solution="*|ARM" />
@@ -774,6 +770,10 @@
     <Deploy Solution="*|ARM" />
     <Deploy Solution="*|ARM64" />
     <Deploy Solution="Debug|Any CPU" />
+  </Project>
+  <Project Path="Temp_Multi_Monitor/Temp_Multi_Monitor.vcxproj">
+    <Platform Solution="*|Any CPU" Project="ARM" />
+    <Deploy />
   </Project>
   <Project Path="Temp_Serial/Temp_Serial.vcxproj" Id="00000000-0000-0000-0000-000000000101">
     <Platform Solution="*|Any CPU" Project="ARM" />

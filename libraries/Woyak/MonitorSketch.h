@@ -66,122 +66,10 @@ private:
 
    ///
    /// <summary>
-   /// Returns the "bucket=..." GetConfig line when influxConfig.promptForBucket is set;
-   /// otherwise empty. See ConfigCommandHandler::_extraConfigText().
-   /// </summary>
-   /// <returns>The extra config text, or empty.</returns>
-   ///
-   std::string _extraConfigText() override
-   {
-      if (_influxConfig.promptForBucket)
-      {
-         return "bucket=" + _bucketName;
-      }
-      return std::string();
-   }
-
-   ///
-   /// <summary>
-   /// Persists a new bucket value to Preferences, validating it against BUCKET_NAMES.
-   /// See ConfigCommandHandler::_trySetExtraConfig().
-   /// </summary>
-   /// <param name="key">The config key, already known not to be "site" or "location".</param>
-   /// <param name="value">The new value.</param>
-   /// <param name="result">Set to the response message when the key is "bucket".</param>
-   /// <returns>True if the key was "bucket"; otherwise false.</returns>
-   ///
-   bool _trySetExtraConfig(const std::string& key, const std::string& value, std::string& result) override
-   {
-      if (strcasecmp(key.c_str(), "bucket") != 0)
-      {
-         return false;
-      }
-
-      if (!_influxConfig.promptForBucket)
-      {
-         result = "Error: this device doesn't support changing bucket";
-         return true;
-      }
-
-      bool valid = false;
-      for (const char* bucketName : BUCKET_NAMES)
-      {
-         if (strcasecmp(bucketName, value.c_str()) == 0)
-         {
-            valid = true;
-            break;
-         }
-      }
-      if (!valid)
-      {
-         result = "Error: unknown bucket \"" + value + "\"";
-         return true;
-      }
-
-      if (strcasecmp(_bucketName.c_str(), value.c_str()) == 0)
-      {
-         result = "bucket is unchanged (\"" + value + "\").";
-         return true;
-      }
-
-      _persistString(BUCKET_KEY, value.c_str());
-      result = "Saved bucket=\"" + value + "\". Restart required to apply.";
-      return true;
-   }
-
-   ///
-   /// <summary>
-   /// Returns true when influxConfig.promptForBucket is set, so the interactive shell
-   /// "SetConfig" flow (see ConfigCommandHandler::_onInteractiveLocationAnswer()) chains
-   /// a bucket selection prompt after site/location. See ConfigCommandHandler::_hasExtraInteractivePrompt().
-   /// </summary>
-   /// <returns>True if a bucket prompt should follow the location prompt; otherwise false.</returns>
-   ///
-   bool _hasExtraInteractivePrompt() override
-   {
-      return _influxConfig.promptForBucket;
-   }
-
-   ///
-   /// <summary>
-   /// Writes the "Select a bucket" prompt (30 Day / 7 Day) to the shell channel and
-   /// registers _onInteractiveBucketAnswer() to handle the next shell input line as the
-   /// answer. See ConfigCommandHandler::_sendExtraPrompt().
-   /// </summary>
-   ///
-   void _sendExtraPrompt() override
-   {
-      DeviceServerClient::shell().println("Select a bucket:");
-      for (size_t i = 0; i < std::size(BUCKET_LABELS); i++)
-      {
-         DeviceServerClient::shell().print("  ");
-         DeviceServerClient::shell().print(i + 1);
-         DeviceServerClient::shell().print(": ");
-         DeviceServerClient::shell().println(BUCKET_LABELS[i]);
-      }
-
-      String label = "Enter selection (1-" + String(std::size(BUCKET_LABELS)) + ")";
-      for (size_t i = 0; i < std::size(BUCKET_NAMES); i++)
-      {
-         if (strcmp(BUCKET_NAMES[i], _bucketName.c_str()) == 0)
-         {
-            label += " [" + String(BUCKET_LABELS[i]) + "]";
-            break;
-         }
-      }
-      label += ": ";
-      DeviceServerClient::shell().print(label);
-      DeviceServerClient::shell().flushOutput();
-
-      DeviceServerClient::promptShellLine(_onInteractiveBucketAnswer);
-   }
-
-   ///
-   /// <summary>
    /// Handles the answer to the interactive SetConfig bucket prompt sent via
    /// promptShellLine(): a blank answer keeps the current bucket, otherwise validates
    /// the selection (reprompting if invalid), then persists the chosen bucket and
-   /// completes the interactive "SetConfig" flow.
+   /// invokes _afterBucketPrompt() to complete (or continue) the interactive "SetConfig" flow.
    /// </summary>
    /// <param name="line">The shell input line entered in response to the bucket prompt.</param>
    ///
@@ -211,7 +99,7 @@ private:
       }
 
       self->_applyInteractiveConfig(BUCKET_KEY, chosenBucket);
-      self->_finishInteractiveConfig();
+      self->_afterBucketPrompt();
    }
 
    ///
@@ -518,6 +406,130 @@ private:
    }
 
 protected:
+   ///
+   /// <summary>
+   /// Returns the "bucket=..." GetConfig line when influxConfig.promptForBucket is set;
+   /// otherwise empty. See ConfigCommandHandler::_extraConfigText().
+   /// </summary>
+   /// <returns>The extra config text, or empty.</returns>
+   ///
+   std::string _extraConfigText() override
+   {
+      if (_influxConfig.promptForBucket)
+      {
+         return "bucket=" + _bucketName;
+      }
+      return std::string();
+   }
+
+   ///
+   /// <summary>
+   /// Persists a new bucket value to Preferences, validating it against BUCKET_NAMES.
+   /// See ConfigCommandHandler::_trySetExtraConfig().
+   /// </summary>
+   /// <param name="key">The config key, already known not to be "site" or "location".</param>
+   /// <param name="value">The new value.</param>
+   /// <param name="result">Set to the response message when the key is "bucket".</param>
+   /// <returns>True if the key was "bucket"; otherwise false.</returns>
+   ///
+   bool _trySetExtraConfig(const std::string& key, const std::string& value, std::string& result) override
+   {
+      if (strcasecmp(key.c_str(), "bucket") != 0)
+      {
+         return false;
+      }
+
+      if (!_influxConfig.promptForBucket)
+      {
+         result = "Error: this device doesn't support changing bucket";
+         return true;
+      }
+
+      bool valid = false;
+      for (const char* bucketName : BUCKET_NAMES)
+      {
+         if (strcasecmp(bucketName, value.c_str()) == 0)
+         {
+            valid = true;
+            break;
+         }
+      }
+      if (!valid)
+      {
+         result = "Error: unknown bucket \"" + value + "\"";
+         return true;
+      }
+
+      if (strcasecmp(_bucketName.c_str(), value.c_str()) == 0)
+      {
+         result = "bucket is unchanged (\"" + value + "\").";
+         return true;
+      }
+
+      _persistString(BUCKET_KEY, value.c_str());
+      result = "Saved bucket=\"" + value + "\". Restart required to apply.";
+      return true;
+   }
+
+   ///
+   /// <summary>
+   /// Returns true when influxConfig.promptForBucket is set, so the interactive shell
+   /// "SetConfig" flow (see ConfigCommandHandler::_onInteractiveLocationAnswer()) chains
+   /// a bucket selection prompt after site/location. See ConfigCommandHandler::_hasExtraInteractivePrompt().
+   /// </summary>
+   /// <returns>True if a bucket prompt should follow the location prompt; otherwise false.</returns>
+   ///
+   bool _hasExtraInteractivePrompt() override
+   {
+      return _influxConfig.promptForBucket;
+   }
+
+   ///
+   /// <summary>
+   /// Writes the "Select a bucket" prompt (30 Day / 7 Day) to the shell channel and
+   /// registers _onInteractiveBucketAnswer() to handle the next shell input line as the
+   /// answer. See ConfigCommandHandler::_sendExtraPrompt().
+   /// </summary>
+   ///
+   void _sendExtraPrompt() override
+   {
+      DeviceServerClient::shell().println("Select a bucket:");
+      for (size_t i = 0; i < std::size(BUCKET_LABELS); i++)
+      {
+         DeviceServerClient::shell().print("  ");
+         DeviceServerClient::shell().print(i + 1);
+         DeviceServerClient::shell().print(": ");
+         DeviceServerClient::shell().println(BUCKET_LABELS[i]);
+      }
+
+      String label = "Enter selection (1-" + String(std::size(BUCKET_LABELS)) + ")";
+      for (size_t i = 0; i < std::size(BUCKET_NAMES); i++)
+      {
+         if (strcmp(BUCKET_NAMES[i], _bucketName.c_str()) == 0)
+         {
+            label += " [" + String(BUCKET_LABELS[i]) + "]";
+            break;
+         }
+      }
+      label += ": ";
+      DeviceServerClient::shell().print(label);
+      DeviceServerClient::shell().flushOutput();
+
+      DeviceServerClient::promptShellLine(_onInteractiveBucketAnswer);
+   }
+
+   ///
+   /// <summary>
+   /// Invoked once the interactive SetConfig bucket prompt finishes. Subclasses that want
+   /// to chain additional interactive prompts (e.g. group, humidity, channel names) may
+   /// override this and call _finishInteractiveConfig() when their prompts complete.
+   /// </summary>
+   ///
+   virtual void _afterBucketPrompt()
+   {
+      _finishInteractiveConfig();
+   }
+
    ///
    /// <summary>
    /// Returns influxConfig.context unless influxConfig.promptForContext is set, in which
