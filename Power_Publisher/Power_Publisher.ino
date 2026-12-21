@@ -74,7 +74,7 @@
 #include "Timer.h"
 #include "WiFiSettings.h"
 
-const auto VERSION = MakeVersion("1.13");
+const auto VERSION = MakeVersion("1.14");
 constexpr auto SKETCH_NAME = "Power_Publisher";
 constexpr auto PREF_NAMESPACE = SKETCH_NAME;
 constexpr auto LEGACY_PREF_NAMESPACE = "ConsMeter";
@@ -1805,8 +1805,8 @@ std::array<Rect16, NUM_CT_INPUTS> channelBoxRects = {};
 std::array<bool, NUM_CT_INPUTS> settingsChannelConnected = {};
 std::array<Rect16, NUM_AMP_OPTIONS> ampBoxRects = {};
 std::array<Rect16, NUM_VOLTAGE_OPTIONS> voltageBoxRects = {};
-Rect16 clearChannelBoxRect;
-Rect16 editChannelBoxRect;
+Rect16 selectedTrashIconRect;
+Rect16 selectedEditIconRect;
 Rect16 okBoxRect;
 
 ///
@@ -2003,19 +2003,77 @@ void drawSettingsChannelHeader()
 
 ///
 /// <summary>
+/// Draws a trash can icon centered at (cx, cy) for clearing a selected channel's settings.
+/// </summary>
+/// <param name="cx">Center X coordinate in pixels.</param>
+/// <param name="cy">Center Y coordinate in pixels.</param>
+/// <param name="color">Icon stroke/fill color.</param>
+///
+void drawTrashIcon(int16_t cx, int16_t cy, Color color)
+{
+   const uint16_t c = static_cast<uint16_t>(color);
+
+   // Lid handle and top bar
+   sketch.arduino.display.fillRect(cx - 3, cy - 10, 6, 2, c);
+   sketch.arduino.display.fillRect(cx - 3, cy - 8, 2, 1, c);
+   sketch.arduino.display.fillRect(cx + 1, cy - 8, 2, 1, c);
+   sketch.arduino.display.fillRect(cx - 9, cy - 7, 18, 2, c);
+
+   // Can body walls and two vertical ribs
+   sketch.arduino.display.fillRect(cx - 7, cy - 5, 2, 14, c);
+   sketch.arduino.display.fillRect(cx + 5, cy - 5, 2, 14, c);
+   sketch.arduino.display.fillRect(cx - 6, cy + 8, 12, 2, c);
+   sketch.arduino.display.fillRect(cx - 3, cy - 2, 2, 8, c);
+   sketch.arduino.display.fillRect(cx + 1, cy - 2, 2, 8, c);
+}
+
+///
+/// <summary>
+/// Draws a diagonal pencil icon centered at (cx, cy) for editing a selected channel's name.
+/// </summary>
+/// <param name="cx">Center X coordinate in pixels.</param>
+/// <param name="cy">Center Y coordinate in pixels.</param>
+/// <param name="color">Icon fill color.</param>
+///
+void drawPencilIcon(int16_t cx, int16_t cy, Color color)
+{
+   const uint16_t c = static_cast<uint16_t>(color);
+
+   // Sharpened tip pointing lower-left
+   sketch.arduino.display.fillTriangle(cx - 9, cy + 9, cx - 6, cy + 2, cx - 2, cy + 6, c);
+
+   // Main diagonal shaft
+   sketch.arduino.display.fillTriangle(cx - 6, cy + 2, cx - 2, cy + 6, cx + 5, cy - 1, c);
+   sketch.arduino.display.fillTriangle(cx - 6, cy + 2, cx + 5, cy - 1, cx + 1, cy - 5, c);
+
+   // Eraser cap separated from the shaft by a small diagonal gap
+   sketch.arduino.display.fillTriangle(cx + 3, cy - 7, cx + 7, cy - 3, cx + 9, cy - 5, c);
+   sketch.arduino.display.fillTriangle(cx + 3, cy - 7, cx + 9, cy - 5, cx + 5, cy - 9, c);
+}
+
+///
+/// <summary>
 /// Draws a single channel box in the settings 2x8 grid showing the channel number
 /// and configured name. Border and channel number are white when a CT is physically
 /// plugged in, or gray when unplugged, regardless of label assignment. When a channel
-/// is armed as the swap source, it is highlighted in orange.
+/// is selected (and not armed for swap), trash can (clear) and pencil (edit) icons
+/// are drawn on the right side of the box. When a channel is armed as the swap source,
+/// it is highlighted in orange.
 /// </summary>
 /// <param name="index">Channel index (0 to 15).</param>
 ///
 void drawSettingsChannelBox(size_t index)
 {
    constexpr int16_t CH_BOX_PAD_X = 8;
+   constexpr int16_t CH_ICON_BTN_WIDTH = 34;
+   constexpr int16_t CH_ICON_BTN_GAP = 4;
+   constexpr int16_t CH_ICON_PAD_RIGHT = 6;
+   constexpr int16_t CH_ICON_TEXT_GAP = 6;
+
    const Rect16& rect = channelBoxRects[index];
    const bool isSwapSource = (index == swapSourceChannel);
    const bool selected = (index == selectedSettingsChannel);
+   const bool showActionIcons = selected && !isSwapSource;
    const bool configured = (ctLocations[index][0] != '\0');
    const bool connected = powerSensor.isPhysicallyConnected(index);
    settingsChannelConnected[index] = connected;
@@ -2032,8 +2090,11 @@ void drawSettingsChannelBox(size_t index)
       sketch.arduino.display.drawRoundRect(rect.left() + 1, rect.top() + 1, rect.width - 2, rect.height - 2, SETTINGS_CORNER_RADIUS, static_cast<uint16_t>(border));
    }
 
+   const int16_t rightReserveW = showActionIcons
+      ? (CH_ICON_PAD_RIGHT + 2 * CH_ICON_BTN_WIDTH + CH_ICON_BTN_GAP + CH_ICON_TEXT_GAP)
+      : CH_BOX_PAD_X;
    const String numStr = (index + 1 < 10) ? (" " + String(index + 1)) : String(index + 1);
-   const int16_t maxTextW = rect.width - 2 * CH_BOX_PAD_X;
+   const int16_t maxTextW = rect.width - CH_BOX_PAD_X - rightReserveW;
    uint8_t textSize = TABLE_TEXT_SIZE;
    String displayName = configured ? String(ctLocations[index]) : String("");
 
@@ -2073,6 +2134,20 @@ void drawSettingsChannelBox(size_t index)
       sketch.arduino.display.setTextColor(static_cast<uint16_t>(nameColor), static_cast<uint16_t>(bg));
       sketch.arduino.display.print(" ");
       sketch.arduino.display.print(displayName.c_str());
+   }
+
+   if (showActionIcons)
+   {
+      const int16_t editX = rect.left() + rect.width - CH_ICON_PAD_RIGHT - CH_ICON_BTN_WIDTH;
+      const int16_t trashX = editX - CH_ICON_BTN_GAP - CH_ICON_BTN_WIDTH;
+      const int16_t iconCy = rect.top() + rect.height / 2;
+
+      selectedTrashIconRect = Rect16(trashX, rect.top(), CH_ICON_BTN_WIDTH, rect.height);
+      selectedEditIconRect = Rect16(editX, rect.top(), CH_ICON_BTN_WIDTH, rect.height);
+
+      const Color trashColor = isChannelAtDefaults(index) ? Color::GRAY : Color::WHITE;
+      drawTrashIcon(trashX + CH_ICON_BTN_WIDTH / 2, iconCy, trashColor);
+      drawPencilIcon(editX + CH_ICON_BTN_WIDTH / 2, iconCy, Color::WHITE);
    }
 }
 
@@ -2145,73 +2220,8 @@ void drawSettingsVoltageBox(size_t index)
 
 ///
 /// <summary>
-/// Selects a shared text size for the upper-right "Clear" and "Edit" buttons so both
-/// labels fit comfortably with identical typography.
-/// </summary>
-/// <returns>Text size (TABLE_TEXT_SIZE or FOOTER_SIZE) for the top action buttons.</returns>
-///
-uint8_t settingsTopButtonTextSize()
-{
-   sketch.arduino.setTextSize(TABLE_TEXT_SIZE);
-   if (sketch.arduino.display.textWidth("Clear") <= clearChannelBoxRect.width - 12)
-   {
-      return TABLE_TEXT_SIZE;
-   }
-   return FOOTER_SIZE;
-}
-
-///
-/// <summary>
-/// Draws the upper-right "Clear" button for reverting all settings on the
-/// currently selected channel back to defaults.
-/// </summary>
-///
-void drawSettingsClearChannelBox()
-{
-   const bool atDefaults = isChannelAtDefaults(selectedSettingsChannel);
-   const Color bg = atDefaults ? Color::DARKSLATEGRAY : Color::DARKRED;
-   const Color border = atDefaults ? Color::GRAY : Color::WHITE;
-   const Color text = atDefaults ? Color::GRAY : Color::WHITE;
-
-   sketch.arduino.display.fillRoundRect(clearChannelBoxRect.left(), clearChannelBoxRect.top(), clearChannelBoxRect.width, clearChannelBoxRect.height, SETTINGS_CORNER_RADIUS, static_cast<uint16_t>(bg));
-   sketch.arduino.display.drawRoundRect(clearChannelBoxRect.left(), clearChannelBoxRect.top(), clearChannelBoxRect.width, clearChannelBoxRect.height, SETTINGS_CORNER_RADIUS, static_cast<uint16_t>(border));
-
-   const uint8_t textSize = settingsTopButtonTextSize();
-   sketch.arduino.setTextSize(textSize);
-   const int16_t buttonTextH = sketch.arduino.charH(textSize);
-   const int16_t tw = sketch.arduino.display.textWidth("Clear");
-   sketch.arduino.display.setTextColor(static_cast<uint16_t>(text), static_cast<uint16_t>(bg));
-   sketch.arduino.display.setCursor(clearChannelBoxRect.left() + (clearChannelBoxRect.width - tw) / 2, clearChannelBoxRect.top() + (clearChannelBoxRect.height - buttonTextH) / 2);
-   sketch.arduino.display.print("Clear");
-}
-
-///
-/// <summary>
-/// Draws the upper-right "Edit" button for editing the currently selected channel's name.
-/// </summary>
-///
-void drawSettingsEditChannelBox()
-{
-   const Color bg = Color::BLUE;
-   const Color border = Color::WHITE;
-   const Color text = Color::WHITE;
-
-   sketch.arduino.display.fillRoundRect(editChannelBoxRect.left(), editChannelBoxRect.top(), editChannelBoxRect.width, editChannelBoxRect.height, SETTINGS_CORNER_RADIUS, static_cast<uint16_t>(bg));
-   sketch.arduino.display.drawRoundRect(editChannelBoxRect.left(), editChannelBoxRect.top(), editChannelBoxRect.width, editChannelBoxRect.height, SETTINGS_CORNER_RADIUS, static_cast<uint16_t>(border));
-
-   const uint8_t textSize = settingsTopButtonTextSize();
-   sketch.arduino.setTextSize(textSize);
-   const int16_t buttonTextH = sketch.arduino.charH(textSize);
-   const int16_t tw = sketch.arduino.display.textWidth("Edit");
-   sketch.arduino.display.setTextColor(static_cast<uint16_t>(text), static_cast<uint16_t>(bg));
-   sketch.arduino.display.setCursor(editChannelBoxRect.left() + (editChannelBoxRect.width - tw) / 2, editChannelBoxRect.top() + (editChannelBoxRect.height - buttonTextH) / 2);
-   sketch.arduino.display.print("Edit");
-}
-
-///
-/// <summary>
-/// Redraws all detail controls (CT type buttons, voltage buttons, and clear button)
-/// for the currently selected channel without clearing the screen.
+/// Redraws all detail controls (CT type buttons, voltage buttons, and the selected
+/// channel box's action icons) for the currently selected channel without clearing the screen.
 /// </summary>
 ///
 void drawSettingsSelectedChannelDetails()
@@ -2225,7 +2235,7 @@ void drawSettingsSelectedChannelDetails()
    {
       drawSettingsVoltageBox(i);
    }
-   drawSettingsClearChannelBox();
+   drawSettingsChannelBox(selectedSettingsChannel);
    sketch.arduino.endWrite();
 }
 
@@ -2276,7 +2286,6 @@ void selectSettingsChannel(size_t channel)
       drawSettingsVoltageBox(1);
    }
 
-   drawSettingsClearChannelBox();
    sketch.arduino.endWrite();
 }
 
@@ -2297,11 +2306,10 @@ void syncLastPhysicalConnected()
 ///
 /// <summary>
 /// Draws the touch configuration view:
-/// - Top row: "Configure" heading on the left, "Clear" and "Edit" buttons on the right
-///   acting on the currently selected channel.
+/// - Top row: "Configure" heading.
 /// - Upper portion: 16 channel buttons (2x8 column-major grid: 1-8 left, 9-16 right)
 ///   showing channel numbers and names, with plugged-in CTs shown in white and the
-///   selected channel highlighted.
+///   selected channel highlighted with trash can (clear) and pencil (edit) icons on its right.
 /// - Middle portion: the selected channel's CT type preset buttons and 120V/240V circuit
 ///   voltage toggle buttons.
 /// - Lower portion: full-width "OK" button to return to the main power view.
@@ -2319,21 +2327,7 @@ void drawSettingsView()
    const int16_t screenH = sketch.arduino.height();
    const int16_t contentW = screenW - 2 * SETTINGS_MARGIN_X;
 
-   // Upper-right Clear and Edit buttons for the selected channel
-   const int16_t headingW = sketch.arduino.display.textWidth("Configure");
-   const int16_t headingH = sketch.arduino.charH(HEADER_SIZE);
-   const int16_t topBtnH = std::max<int16_t>(headingH, 40);
-   const int16_t topBtnAvailW = screenW - SETTINGS_MARGIN_X - (headingW + SETTINGS_GAP);
-   const int16_t topBtnW = std::min<int16_t>(104, (topBtnAvailW - SETTINGS_GAP) / 2);
-   const int16_t topBtnY = 2;
-   const int16_t editX = screenW - SETTINGS_MARGIN_X - topBtnW;
-   const int16_t clearX = editX - SETTINGS_GAP - topBtnW;
-   clearChannelBoxRect = Rect16(clearX, topBtnY, topBtnW, topBtnH);
-   editChannelBoxRect = Rect16(editX, topBtnY, topBtnW, topBtnH);
-   drawSettingsClearChannelBox();
-   drawSettingsEditChannelBox();
-
-   int16_t y = std::max<int16_t>(headingH, topBtnY + topBtnH) + SETTINGS_GAP;
+   int16_t y = sketch.arduino.charH(HEADER_SIZE) + SETTINGS_GAP;
 
    // Upper portion: 16 channel buttons (2 columns x 8 rows: 1-8 left, 9-16 right)
    settingsChannelHeaderY = y;
@@ -3141,6 +3135,47 @@ void handleTouch()
             return;
          }
 
+         if (i == selectedSettingsChannel)
+         {
+            if (inRect(selectedEditIconRect, tp.x, tp.y))
+            {
+               heldChannel = NO_SWAP_CHANNEL;
+               holdTriggeredSwap = false;
+               editChannelLocationTouch(selectedSettingsChannel);
+               while (sketch.arduino.display.getTouch(&tp) > 0)
+               {
+                  delay(10);
+               }
+               wasTouching = false;
+               syncLastPhysicalConnected();
+               displayDimTimer.reset();
+               drawSettingsView();
+               return;
+            }
+
+            if (inRect(selectedTrashIconRect, tp.x, tp.y))
+            {
+               heldChannel = NO_SWAP_CHANNEL;
+               holdTriggeredSwap = false;
+               if (!isChannelAtDefaults(selectedSettingsChannel))
+               {
+                  clearChannelSettings(selectedSettingsChannel);
+                  sketch.arduino.startWrite();
+                  drawSettingsChannelBox(selectedSettingsChannel);
+                  for (size_t opt = 0; opt < NUM_AMP_OPTIONS; opt++)
+                  {
+                     drawSettingsAmpBox(opt);
+                  }
+                  for (size_t opt = 0; opt < NUM_VOLTAGE_OPTIONS; opt++)
+                  {
+                     drawSettingsVoltageBox(opt);
+                  }
+                  sketch.arduino.endWrite();
+               }
+               return;
+            }
+         }
+
          heldChannel = i;
          holdTriggeredSwap = false;
          channelHoldTimer.reset();
@@ -3155,43 +3190,6 @@ void handleTouch()
       swapSourceChannel = NO_SWAP_CHANNEL;
       drawSettingsChannelHeader();
       drawSettingsChannelBox(prevSwap);
-   }
-
-   if (inRect(editChannelBoxRect, tp.x, tp.y))
-   {
-      heldChannel = NO_SWAP_CHANNEL;
-      holdTriggeredSwap = false;
-      editChannelLocationTouch(selectedSettingsChannel);
-      while (sketch.arduino.display.getTouch(&tp) > 0)
-      {
-         delay(10);
-      }
-      wasTouching = false;
-      syncLastPhysicalConnected();
-      displayDimTimer.reset();
-      drawSettingsView();
-      return;
-   }
-
-   if (inRect(clearChannelBoxRect, tp.x, tp.y))
-   {
-      if (!isChannelAtDefaults(selectedSettingsChannel))
-      {
-         clearChannelSettings(selectedSettingsChannel);
-         sketch.arduino.startWrite();
-         drawSettingsChannelBox(selectedSettingsChannel);
-         for (size_t i = 0; i < NUM_AMP_OPTIONS; i++)
-         {
-            drawSettingsAmpBox(i);
-         }
-         for (size_t i = 0; i < NUM_VOLTAGE_OPTIONS; i++)
-         {
-            drawSettingsVoltageBox(i);
-         }
-         drawSettingsClearChannelBox();
-         sketch.arduino.endWrite();
-      }
-      return;
    }
 
    if (inRect(okBoxRect, tp.x, tp.y))
@@ -3220,7 +3218,7 @@ void handleTouch()
                drawSettingsAmpBox(prevCtType);
             }
             drawSettingsAmpBox(i);
-            drawSettingsClearChannelBox();
+            drawSettingsChannelBox(selectedSettingsChannel);
             sketch.arduino.endWrite();
          }
          return;
@@ -3238,7 +3236,7 @@ void handleTouch()
             sketch.arduino.startWrite();
             drawSettingsVoltageBox(0);
             drawSettingsVoltageBox(1);
-            drawSettingsClearChannelBox();
+            drawSettingsChannelBox(selectedSettingsChannel);
             sketch.arduino.endWrite();
          }
          return;
