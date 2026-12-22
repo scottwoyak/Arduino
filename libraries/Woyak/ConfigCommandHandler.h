@@ -4,21 +4,23 @@
 #include <span>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include "DeviceServerClient.h"
 
 ///
 /// <summary>
 /// Shared base for classes that resolve a site (chosen from a fixed list) and location
-/// (free text) pair and expose them remotely via the "GetConfig"/"SetConfig"
-/// DeviceServer commands, including the interactive shell "SetConfig" prompt flow (no
-/// arguments, answered line-by-line like the Serial setup prompt). Subclasses
-/// (SiteLocationResolver, MonitorSketch) own their own resolve/prompt-on-boot sequence
-/// and persistence timing, but share the command registration, validation, persistence,
-/// and interactive prompting logic here. Subclasses may add extra config keys (e.g.
-/// MonitorSketch's "bucket") by overriding _extraConfigText() and _trySetExtraConfig().
-/// Only one DeviceServerClient::onCommand()/onConfigCommand() handler is supported at a
-/// time, so don't use a subclass of this class if the sketch registers its own handler.
+/// (free text) pair and expose them remotely via the "GetConfig"/"SetConfig"/
+/// "ExportConfig"/"ImportConfig" DeviceServer commands, including the interactive shell
+/// "SetConfig" prompt flow (no arguments, answered line-by-line like the Serial setup
+/// prompt). Subclasses (SiteLocationResolver, MonitorSketch) own their own resolve/
+/// prompt-on-boot sequence and persistence timing, but share the command registration,
+/// validation, persistence, and interactive prompting logic here. Subclasses may add
+/// extra config keys (e.g. MonitorSketch's "bucket") by overriding _extraConfigText()
+/// and _trySetExtraConfig(). Only one DeviceServerClient::onCommand()/onConfigCommand()
+/// handler is supported at a time, so don't use a subclass of this class if the sketch
+/// registers its own handler.
 /// </summary>
 ///
 class ConfigCommandHandler
@@ -54,8 +56,35 @@ protected:
    /// <summary>Optional sketch-supplied callback invoked during the interactive SetConfig shell flow after site/location are collected.</summary>
    void (*_extraInteractivePromptCallback)() = nullptr;
 
+   /// <summary>Optional sketch-supplied callback populating extra portable key/value pairs for ExportConfig.</summary>
+   void (*_extraExportConfigCallback)(JsonObject out) = nullptr;
+
+   /// <summary>Optional sketch-supplied callback invoked before ImportConfig applies keys (e.g. to reset channel tables to defaults).</summary>
+   void (*_beforeImportConfigCallback)(JsonObjectConst in) = nullptr;
+
+   /// <summary>Optional sketch-supplied callback invoked after ImportConfig finishes applying keys (e.g. to sync telemetry topics and refresh the display once).</summary>
+   void (*_afterImportConfigCallback)(JsonObjectConst in) = nullptr;
+
    /// <summary>True if the sketch replaces the single "location" key with its own custom location keys (e.g. location1..location3).</summary>
    bool _skipBaseLocation = false;
+
+   /// <summary>ExportConfig/ImportConfig command metadata automatically appended in _enableConfigCommands().</summary>
+   static constexpr DeviceServerClient::CommandInfo EXPORT_IMPORT_COMMANDS[] = {
+      { "ExportConfig", "Exports the current configuration as JSON for backup or cloning", { "ec" }, {}, false, { "Config" } },
+      {
+         "ImportConfig",
+         "Imports a JSON configuration produced by ExportConfig",
+         { "ic" },
+         {
+            { "json", "JSON object of config key/value pairs", true },
+         },
+         false,
+         { "Config" },
+      },
+   };
+
+   /// <summary>Combined list of subclass config commands plus ExportConfig/ImportConfig, kept alive for DeviceServerClient::onConfigCommand().</summary>
+   std::vector<DeviceServerClient::CommandInfo> _registeredConfigCommands;
 
    ///
    /// <summary>
@@ -72,6 +101,78 @@ protected:
          return _extraConfigTextCallback();
       }
       return std::string();
+   }
+
+   ///
+   /// <summary>
+   /// Populates subclass-specific portable config key/value pairs into the JSON object
+   /// returned by ExportConfig. Uses _extraExportConfigCallback if registered; otherwise
+   /// parses any plain "key=value" lines returned by _extraConfigText().
+   /// </summary>
+   /// <param name="out">Target JSON object to populate.</param>
+   ///
+   virtual void _exportExtraConfig(JsonObject out)
+   {
+      if (_extraExportConfigCallback != nullptr)
+      {
+         _extraExportConfigCallback(out);
+         return;
+      }
+
+      std::string extra = _extraConfigText();
+      if (extra.empty())
+      {
+         return;
+      }
+
+      std::istringstream lines(extra);
+      std::string line;
+      while (std::getline(lines, line))
+      {
+         size_t eq = line.find('=');
+         if (eq == std::string::npos || eq == 0)
+         {
+            continue;
+         }
+
+         std::string key = line.substr(0, eq);
+         if (key.find(' ') != std::string::npos || key.find('\t') != std::string::npos)
+         {
+            continue;
+         }
+
+         std::string val = line.substr(eq + 1);
+         out[key] = val;
+      }
+   }
+
+   ///
+   /// <summary>
+   /// Hook invoked by ImportConfig after the JSON payload has been validated as a
+   /// non-empty object, before individual keys are applied via _setConfig().
+   /// </summary>
+   /// <param name="in">Parsed JSON object being imported.</param>
+   ///
+   virtual void _beforeImportConfig(JsonObjectConst in)
+   {
+      if (_beforeImportConfigCallback != nullptr)
+      {
+         _beforeImportConfigCallback(in);
+      }
+   }
+
+   ///
+   /// <summary>
+   /// Hook invoked by ImportConfig after all keys in the JSON payload have been processed.
+   /// </summary>
+   /// <param name="in">Parsed JSON object that was imported.</param>
+   ///
+   virtual void _afterImportConfig(JsonObjectConst in)
+   {
+      if (_afterImportConfigCallback != nullptr)
+      {
+         _afterImportConfigCallback(in);
+      }
    }
 
    ///
@@ -139,6 +240,11 @@ protected:
             return "Error: value must not be empty";
          }
 
+         if (strcasecmp(_siteName.c_str(), value.c_str()) == 0)
+         {
+            return "site is unchanged (\"" + value + "\").";
+         }
+
          if (_siteOptions.empty())
          {
             return "Error: this device doesn't support changing site";
@@ -156,11 +262,6 @@ protected:
          if (!valid)
          {
             return "Error: unknown site \"" + value + "\"";
-         }
-
-         if (strcasecmp(_siteName.c_str(), value.c_str()) == 0)
-         {
-            return "site is unchanged (\"" + value + "\").";
          }
 
          _persistString(SITE_KEY, value.c_str());
@@ -219,9 +320,145 @@ protected:
 
    ///
    /// <summary>
-   /// Handles the "GetConfig"/"SetConfig" commands registered via _enableConfigCommands().
-   /// Registered with DeviceServerClient::onConfigCommand() since it only accepts a
-   /// captureless function pointer.
+   /// Serializes the device's portable configuration (site, location unless skipped, and
+   /// any subclass/sketch extra config) to a compact single-line JSON object string.
+   /// </summary>
+   /// <returns>Compact JSON string representing the current configuration.</returns>
+   ///
+   std::string _exportConfigJson()
+   {
+      JsonDocument doc;
+      JsonObject root = doc.to<JsonObject>();
+
+      if (!_siteName.isEmpty())
+      {
+         root[SITE_KEY] = _siteName.c_str();
+      }
+      if (!_skipBaseLocation && !_locationName.isEmpty())
+      {
+         root[LOCATION_KEY] = _locationName.c_str();
+      }
+
+      _exportExtraConfig(root);
+
+      std::string out;
+      serializeJson(doc, out);
+      return out;
+   }
+
+   ///
+   /// <summary>
+   /// Parses a JSON object produced by ExportConfig and applies each key/value pair via
+   /// _setConfig(), invoking _beforeImportConfig() before and _afterImportConfig() after.
+   /// </summary>
+   /// <param name="jsonText">Raw JSON object text passed to ImportConfig.</param>
+   /// <returns>Human-readable summary of applied, unchanged, and failed keys.</returns>
+   ///
+   std::string _importConfigJson(const std::string& jsonText)
+   {
+      if (jsonText.empty())
+      {
+         return "Error: usage ImportConfig <json>";
+      }
+
+      JsonDocument doc;
+      DeserializationError err = deserializeJson(doc, jsonText);
+      if (err)
+      {
+         return std::string("Error: invalid JSON (") + err.c_str() + ")";
+      }
+
+      if (!doc.is<JsonObject>())
+      {
+         return "Error: expected a JSON object";
+      }
+
+      JsonObject root = doc.as<JsonObject>();
+      if (root.size() == 0)
+      {
+         return "Error: JSON object is empty";
+      }
+
+      JsonObjectConst constRoot = root;
+      _beforeImportConfig(constRoot);
+
+      size_t appliedCount = 0;
+      size_t unchangedCount = 0;
+      size_t errorCount = 0;
+      bool restartRequired = false;
+      std::string errorLines;
+
+      for (JsonPair kv : root)
+      {
+         std::string key = kv.key().c_str();
+         std::string value;
+         if (kv.value().is<const char*>())
+         {
+            value = kv.value().as<const char*>();
+         }
+         else if (kv.value().is<bool>())
+         {
+            value = kv.value().as<bool>() ? "on" : "off";
+         }
+         else if (!kv.value().isNull())
+         {
+            serializeJson(kv.value(), value);
+         }
+
+         std::string res = _setConfig(key, value, true);
+         if (res.rfind("Error:", 0) == 0)
+         {
+            errorCount++;
+            errorLines += "\n  " + key + ": " + res;
+         }
+         else if (res.find("is unchanged") != std::string::npos)
+         {
+            unchangedCount++;
+         }
+         else
+         {
+            appliedCount++;
+            if (res.find("Restart required") != std::string::npos)
+            {
+               restartRequired = true;
+            }
+         }
+      }
+
+      _afterImportConfig(constRoot);
+
+      std::ostringstream summary;
+      if (appliedCount == 0 && errorCount == 0)
+      {
+         summary << "No changes (" << unchangedCount << " value(s) unchanged).";
+      }
+      else
+      {
+         summary << "Imported " << appliedCount << " config value(s)";
+         if (unchangedCount > 0)
+         {
+            summary << " (" << unchangedCount << " unchanged)";
+         }
+         summary << ".";
+         if (restartRequired)
+         {
+            summary << " Restart required to apply.";
+         }
+      }
+
+      if (errorCount > 0)
+      {
+         summary << "\nErrors (" << errorCount << "):" << errorLines;
+      }
+
+      return summary.str();
+   }
+
+   ///
+   /// <summary>
+   /// Handles the "GetConfig"/"SetConfig"/"ExportConfig"/"ImportConfig" commands
+   /// registered via _enableConfigCommands(). Registered with
+   /// DeviceServerClient::onConfigCommand() since it only accepts a captureless function pointer.
    /// </summary>
    /// <param name="command">Full command text received from the DeviceServer.</param>
    /// <returns>True if the command was recognized and handled; otherwise false.</returns>
@@ -235,6 +472,18 @@ protected:
       if (strcasecmp(verb.c_str(), "GetConfig") == 0)
       {
          DeviceServerClient::respond(_configInstance->_getConfigText().c_str());
+         return true;
+      }
+      if (strcasecmp(verb.c_str(), "ExportConfig") == 0)
+      {
+         DeviceServerClient::respond(_configInstance->_exportConfigJson().c_str());
+         return true;
+      }
+      if (strcasecmp(verb.c_str(), "ImportConfig") == 0)
+      {
+         std::string jsonText;
+         std::getline(stream >> std::ws, jsonText);
+         DeviceServerClient::respond(_configInstance->_importConfigJson(jsonText).c_str());
          return true;
       }
       if (strcasecmp(verb.c_str(), "SetConfig") == 0)
@@ -509,12 +758,12 @@ protected:
 
    ///
    /// <summary>
-   /// Registers the "GetConfig"/"SetConfig" commands with DeviceServerClient via
-   /// onConfigCommand(), letting the DeviceServer list and remotely change this device's
-   /// persisted config. Changes made via "SetConfig" are saved to Preferences but
-   /// require a "Restart" command to take effect, since site/location are only resolved
-   /// at boot. Listed alongside the built-ins (not under "Help -s"), since these commands
-   /// are shared across sketches rather than custom to this one.
+   /// Registers the "GetConfig"/"SetConfig"/"ExportConfig"/"ImportConfig" commands with
+   /// DeviceServerClient via onConfigCommand(), letting the DeviceServer list, remotely
+   /// change, export, and import this device's persisted config. Changes to boot-only
+   /// keys are saved to Preferences and require a "Restart" command to take effect.
+   /// Listed alongside the built-ins (not under "Help -s"), since these commands are
+   /// shared across sketches rather than custom to this one.
    /// </summary>
    /// <param name="commands">The subclass's CommandInfo array, listed by "Help" alongside the built-ins.</param>
    /// <param name="count">Number of entries in commands.</param>
@@ -522,7 +771,17 @@ protected:
    void _enableConfigCommands(const DeviceServerClient::CommandInfo* commands, size_t count)
    {
       _configInstance = this;
-      DeviceServerClient::onConfigCommand(_onConfigCommand, commands, count);
+      _registeredConfigCommands.clear();
+      _registeredConfigCommands.reserve(count + std::size(EXPORT_IMPORT_COMMANDS));
+      for (size_t i = 0; i < count; i++)
+      {
+         _registeredConfigCommands.push_back(commands[i]);
+      }
+      for (const DeviceServerClient::CommandInfo& cmd : EXPORT_IMPORT_COMMANDS)
+      {
+         _registeredConfigCommands.push_back(cmd);
+      }
+      DeviceServerClient::onConfigCommand(_onConfigCommand, _registeredConfigCommands.data(), _registeredConfigCommands.size());
    }
 
 public:
@@ -612,5 +871,25 @@ public:
       _extraSetConfigCallback = setExtraKey;
       _extraInteractivePromptCallback = interactivePrompt;
       _skipBaseLocation = skipBaseLocation;
+   }
+
+   ///
+   /// <summary>
+   /// Registers sketch-specific callbacks to customize "ExportConfig" and "ImportConfig"
+   /// (e.g. when GetConfig prints a formatted table instead of plain "key=value" lines,
+   /// or when ImportConfig needs to reset a channel table before applying imported keys).
+   /// </summary>
+   /// <param name="exportExtra">Populates extra portable key/value pairs into the exported JSON object.</param>
+   /// <param name="beforeImport">Optional callback invoked after JSON validation and before keys are applied.</param>
+   /// <param name="afterImport">Optional callback invoked after all imported keys have been processed.</param>
+   ///
+   void onConfigTransfer(
+      void (*exportExtra)(JsonObject out),
+      void (*beforeImport)(JsonObjectConst in) = nullptr,
+      void (*afterImport)(JsonObjectConst in) = nullptr)
+   {
+      _extraExportConfigCallback = exportExtra;
+      _beforeImportConfigCallback = beforeImport;
+      _afterImportConfigCallback = afterImport;
    }
 };

@@ -337,6 +337,8 @@ void refreshTelemetryTopics()
    }
 }
 
+bool importingConfig = false;
+
 ///
 /// <summary>
 /// Updates all physical CT channels on powerSensor so every channel is continuously sampled
@@ -355,7 +357,10 @@ void applyChannelConfigToSensor()
       powerSensor.setChannel240V(i, ct240V[i]);
    }
 
-   refreshTelemetryTopics();
+   if (!importingConfig)
+   {
+      refreshTelemetryTopics();
+   }
 }
 
 Timer autoCalSaveTimer(AUTO_CAL_SAVE_INTERVAL_M * 60UL * 1000UL);
@@ -367,6 +372,11 @@ Timer autoCalSaveTimer(AUTO_CAL_SAVE_INTERVAL_M * 60UL * 1000UL);
 ///
 void saveAutoCalibration()
 {
+   if (importingConfig)
+   {
+      return;
+   }
+
    Preferences prefs;
    prefs.begin(PREF_NAMESPACE, false);
    prefs.putFloat(PREF_KEY_BOARD_PHASE_DEG, powerSensor.phaseShiftDeg());
@@ -1295,6 +1305,184 @@ std::string getExtraConfigText()
 
 void refreshTelemetryButtonDisplay();
 void refreshCtSettingsDisplay(size_t inputIndex);
+void refreshDisplayAfterImport();
+
+///
+/// <summary>
+/// Populates Power_Publisher's portable configuration (telemetry toggle plus any
+/// configured/non-default CT channels) into the JSON object returned by ExportConfig.
+/// Hardware-specific vScale and auto-learned phase calibration are intentionally omitted
+/// so a replacement device keeps its own ADC/trim-pot calibration and re-learns phase.
+/// </summary>
+/// <param name="out">Target JSON object to populate.</param>
+///
+void exportExtraConfig(JsonObject out)
+{
+   out["telemetry"] = telemetryEnabled ? "on" : "off";
+
+   for (size_t i = 0; i < NUM_CT_INPUTS; i++)
+   {
+      bool hasLoc = ctLocations[i][0] != '\0';
+      bool hasNonDefaultType = ctTypeIndices[i] != DEFAULT_CT_TYPE_INDEX;
+      bool has240V = ct240V[i];
+      if (!hasLoc && !hasNonDefaultType && !has240V)
+      {
+         continue;
+      }
+
+      std::string ch = std::to_string(i + 1);
+      if (hasLoc)
+      {
+         out["l" + ch] = ctLocations[i];
+      }
+
+      if (ctTypeIndices[i] < NUM_AMP_OPTIONS)
+      {
+         if (hasNonDefaultType || hasLoc)
+         {
+            out["ct" + ch] = CT_TYPE_TABLE[ctTypeIndices[i]].displayName;
+         }
+      }
+      else
+      {
+         std::ostringstream ampsOut;
+         float rounded = std::round(ctAmps[i]);
+         if (std::fabs(ctAmps[i] - rounded) < 0.01f)
+         {
+            ampsOut << static_cast<int>(rounded);
+         }
+         else
+         {
+            ampsOut << std::fixed;
+            ampsOut.precision(2);
+            ampsOut << ctAmps[i];
+         }
+         out["a" + ch] = ampsOut.str();
+      }
+
+      if (has240V)
+      {
+         out["v" + ch] = "240";
+      }
+   }
+}
+
+///
+/// <summary>
+/// Returns true if an ImportConfig JSON object contains Power_Publisher telemetry or
+/// channel keys (used to decide whether to clear all 16 channels to defaults before
+/// applying a full exported snapshot).
+/// </summary>
+/// <param name="in">Parsed JSON object being imported.</param>
+/// <returns>True if the JSON includes telemetry or any channel key; false otherwise.</returns>
+///
+bool hasPowerChannelOrTelemetryKeys(JsonObjectConst in)
+{
+   for (JsonPairConst kv : in)
+   {
+      const char* k = kv.key().c_str();
+      if (strcasecmp(k, "telemetry") == 0)
+      {
+         return true;
+      }
+
+      for (size_t i = 0; i < NUM_CT_INPUTS; i++)
+      {
+         std::string ch = std::to_string(i + 1);
+         if (strcasecmp(k, ("l" + ch).c_str()) == 0 ||
+             strcasecmp(k, ("location" + ch).c_str()) == 0 ||
+             strcasecmp(k, ("ct" + ch).c_str()) == 0 ||
+             strcasecmp(k, ("a" + ch).c_str()) == 0 ||
+             strcasecmp(k, ("amps" + ch).c_str()) == 0 ||
+             strcasecmp(k, ("v" + ch).c_str()) == 0 ||
+             strcasecmp(k, ("volts" + ch).c_str()) == 0)
+         {
+            return true;
+         }
+      }
+   }
+
+   return false;
+}
+
+///
+/// <summary>
+/// Prepares Power_Publisher for a bulk ImportConfig operation: suppresses intermediate
+/// telemetry/display churn and, when importing a Power_Publisher config snapshot, resets
+/// all 16 channels back to defaults in a single Preferences transaction so omitted
+/// channels revert cleanly and duplicate-name checks never reject a valid clone/swap.
+/// </summary>
+/// <param name="in">Parsed JSON object being imported.</param>
+///
+void beforeImportConfig(JsonObjectConst in)
+{
+   importingConfig = true;
+
+   if (!hasPowerChannelOrTelemetryKeys(in))
+   {
+      return;
+   }
+
+   Preferences prefs;
+   prefs.begin(PREF_NAMESPACE, false);
+   for (size_t i = 0; i < NUM_CT_INPUTS; i++)
+   {
+      powerSensor.resetChannelAutoCalibration(i);
+
+      ctLocations[i][0] = '\0';
+      ctAmps[i] = DEFAULT_CT_AMPS;
+      ctTypeIndices[i] = DEFAULT_CT_TYPE_INDEX;
+      ct240V[i] = false;
+
+      if (prefs.isKey(PREF_KEY_CT_LOCATION[i]))
+      {
+         prefs.remove(PREF_KEY_CT_LOCATION[i]);
+      }
+      if (prefs.isKey(PREF_KEY_CT_AMPS[i]))
+      {
+         prefs.remove(PREF_KEY_CT_AMPS[i]);
+      }
+      if (prefs.isKey(PREF_KEY_CT_TYPE[i]))
+      {
+         prefs.remove(PREF_KEY_CT_TYPE[i]);
+      }
+      if (prefs.isKey(PREF_KEY_CT_240V[i]))
+      {
+         prefs.remove(PREF_KEY_CT_240V[i]);
+      }
+      if (prefs.isKey(PREF_KEY_CH_PHASE_DEG[i]))
+      {
+         prefs.remove(PREF_KEY_CH_PHASE_DEG[i]);
+      }
+      if (prefs.isKey(PREF_KEY_CH_PHASE_MODE[i]))
+      {
+         prefs.remove(PREF_KEY_CH_PHASE_MODE[i]);
+      }
+      if (prefs.isKey(PREF_KEY_CH_POLARITY[i]))
+      {
+         prefs.remove(PREF_KEY_CH_POLARITY[i]);
+      }
+   }
+   prefs.end();
+}
+
+///
+/// <summary>
+/// Completes a bulk ImportConfig operation: applies all updated channel settings to
+/// powerSensor, synchronizes telemetry topics once, saves auto-calibration state once,
+/// and refreshes the active display view.
+/// </summary>
+/// <param name="in">Parsed JSON object that was imported.</param>
+///
+void afterImportConfig(JsonObjectConst in)
+{
+   (void)in;
+   importingConfig = false;
+
+   applyChannelConfigToSensor();
+   saveAutoCalibration();
+   refreshDisplayAfterImport();
+}
 
 ///
 /// <summary>
@@ -1318,7 +1506,10 @@ void saveTelemetryEnabled(bool enabled)
       {
          sketch.client()->clearUnsentTopics();
       }
-      refreshTelemetryTopics();
+      if (!importingConfig)
+      {
+         refreshTelemetryTopics();
+      }
       sketch.setTelemetryEnabled(true);
    }
    else
@@ -1326,7 +1517,10 @@ void saveTelemetryEnabled(bool enabled)
       sketch.setTelemetryEnabled(false);
    }
 
-   refreshTelemetryButtonDisplay();
+   if (!importingConfig)
+   {
+      refreshTelemetryButtonDisplay();
+   }
 }
 
 ///
@@ -1530,7 +1724,10 @@ bool trySetExtraConfig(const std::string& key, const std::string& value, std::st
                if (ctTypeIndices[i] != type)
                {
                   saveCtPreset(i, type);
-                  refreshCtSettingsDisplay(i);
+                  if (!importingConfig)
+                  {
+                     refreshCtSettingsDisplay(i);
+                  }
                }
                result = ctKey + "=" + CT_TYPE_TABLE[type].displayName;
                return true;
@@ -2573,6 +2770,29 @@ void refreshCtSettingsDisplay(size_t inputIndex)
 
 ///
 /// <summary>
+/// Refreshes the active screen after a bulk ImportConfig completes.
+/// </summary>
+///
+void refreshDisplayAfterImport()
+{
+   if (!displayReady)
+   {
+      return;
+   }
+
+   if (showingSettings)
+   {
+      swapSourceChannel = NO_SWAP_CHANNEL;
+      drawSettingsView();
+   }
+   else
+   {
+      refreshTelemetryButtonDisplay();
+   }
+}
+
+///
+/// <summary>
 /// Determines whether a channel's telemetry topic is currently unable to publish
 /// (telemetry disconnected, topic rejected, or creation acknowledgment timed out).
 /// </summary>
@@ -3255,6 +3475,7 @@ void setup()
       refreshTelemetryTopics();
    });
    sketch.onExtraConfig(getExtraConfigText, trySetExtraConfig, startInteractiveChannelPrompts);
+   sketch.onConfigTransfer(exportExtraConfig, beforeImportConfig, afterImportConfig);
    sketch.onReadings(
       []() { return "backlight=" + formatBacklightStatus() + "\n" + powerSensor.formatReadings(); },
       "Reports real power (W), RMS current (A), power factor, AC line voltage (V), and backlight state");

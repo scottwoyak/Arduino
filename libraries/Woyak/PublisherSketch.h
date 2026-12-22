@@ -159,6 +159,78 @@ private:
 
        ///
        /// <summary>
+       /// Validates, persists, and (when restart isn't required) applies a new telemetry topic.
+       /// </summary>
+       /// <param name="value">New telemetry topic name.</param>
+       /// <returns>Result or error message.</returns>
+       ///
+       std::string _applySetTopic(const std::string& value)
+       {
+          ASSERT(_client != nullptr);
+
+          bool requiresRestart = _topicRequiresRestart;
+          std::string result = _topicResolver.trySetTopic(value, !requiresRestart, requiresRestart);
+          if (!requiresRestart && result.rfind("Error:", 0) != 0 && _client->getTopic() != value)
+          {
+             std::string oldTopic = _client->getTopic();
+             if (!oldTopic.empty())
+             {
+                _client->removeTopic(oldTopic.c_str());
+             }
+             _client->setTopic(value);
+          }
+          return result;
+       }
+
+       ///
+       /// <summary>
+       /// Populates sketch-supplied extra config keys plus the resolved telemetry topic when
+       /// this publisher prompts for its topic.
+       /// </summary>
+       /// <param name="out">Target JSON object for ExportConfig.</param>
+       ///
+       void _exportExtraConfig(JsonObject out) override
+       {
+          ConfigCommandHandler::_exportExtraConfig(out);
+
+          if (_topicResolver.hasPrompts())
+          {
+             const char* resolved = _topicResolver.topic();
+             if (resolved != nullptr && resolved[0] != '\0')
+             {
+                out["topic"] = resolved;
+             }
+          }
+       }
+
+       ///
+       /// <summary>
+       /// Delegates to sketch-supplied SetConfig callbacks first, then handles "topic" when
+       /// this publisher prompts for its telemetry topic.
+       /// </summary>
+       /// <param name="key">Config key.</param>
+       /// <param name="value">New value.</param>
+       /// <param name="result">Receives the confirmation or error message.</param>
+       /// <returns>True if the key was recognized; otherwise false.</returns>
+       ///
+       bool _trySetExtraConfig(const std::string& key, const std::string& value, std::string& result) override
+       {
+          if (ConfigCommandHandler::_trySetExtraConfig(key, value, result))
+          {
+             return true;
+          }
+
+          if (_topicResolver.hasPrompts() && strcasecmp(key.c_str(), "topic") == 0)
+          {
+             result = _applySetTopic(value);
+             return true;
+          }
+
+          return false;
+       }
+
+       ///
+       /// <summary>
        /// Handles the "GetTopic"/"SetTopic" commands registered by begin(). Registered
        /// with DeviceServerClient::onConfigCommand() since it only accepts a captureless
        /// function pointer.
@@ -187,22 +259,9 @@ private:
           }
           if (_publisherInstance->_topicResolver.hasPrompts() && strcasecmp(verb.c_str(), "SetTopic") == 0)
           {
-             ASSERT(_publisherInstance->_client != nullptr);
-
              std::string value;
              std::getline(stream >> std::ws, value);
-             bool requiresRestart = _publisherInstance->_topicRequiresRestart;
-             std::string result = _publisherInstance->_topicResolver.trySetTopic(value, !requiresRestart, requiresRestart);
-             if (!requiresRestart && result.rfind("Error:", 0) != 0 && _publisherInstance->_client->getTopic() != value)
-             {
-                std::string oldTopic = _publisherInstance->_client->getTopic();
-                if (!oldTopic.empty())
-                {
-                   _publisherInstance->_client->removeTopic(oldTopic.c_str());
-                }
-                _publisherInstance->_client->setTopic(value);
-             }
-             DeviceServerClient::respond(result.c_str());
+             DeviceServerClient::respond(_publisherInstance->_applySetTopic(value).c_str());
              return true;
           }
           return false;
