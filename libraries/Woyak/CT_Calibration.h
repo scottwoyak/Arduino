@@ -21,8 +21,8 @@ namespace CTCalibration
 {
    ///
    /// <summary>
-   /// Editable CT type preset (display label, rated amps, A/V gain, and phase offset
-   /// relative to the reference CT).
+   /// Editable CT type preset (display label, rated amps, A/V gain, phase offset
+   /// relative to the reference CT, and whether it is shown in the touch display UI).
    /// </summary>
    ///
    struct CtTypePreset
@@ -31,6 +31,7 @@ namespace CTCalibration
       uint16_t ratedAmps;
       float ampsPerVolt;
       float phaseOffsetDeg;
+      bool showInDisplay;
    };
 
 
@@ -38,10 +39,10 @@ namespace CTCalibration
    inline constexpr float DEFAULT_PHASE_SHIFT_DEG = 33.37f;  // Ch 9 (100R)
    inline constexpr size_t NUM_CT_TYPES = 5;
    inline constexpr std::array<CtTypePreset, NUM_CT_TYPES> CT_TYPE_TABLE = { {
-      { "20SC",  20,   40.06f,  -2.15f },
-      { "30SC",  30,   29.91f,  -1.66f },
-      { "100R",  100,  99.92f,  +0.00f },
-      { "100SC", 100,  98.91f,  -0.80f },
-      { "100NH", 100, 102.88f,  +0.72f },
+      { "20SC",  20,   40.06f,  -2.15f, true  },
+      { "30SC",  30,   29.91f,  -1.66f, true  },
+      { "100R",  100,  99.92f,  +0.00f, true  },
+      { "100SC", 100,  98.91f,  -0.80f, true  },
+      { "100NH", 100, 102.88f,  +0.72f, false },
    } };
 }

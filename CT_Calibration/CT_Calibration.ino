@@ -1241,6 +1241,7 @@ void logCapturedResults()
       uint16_t ratedAmps;
       float ampsPerVolt;
       float phaseOffsetDeg;
+      bool showInDisplay = true;
       bool updated = false;
       bool isNew = false;
    };
@@ -1249,7 +1250,7 @@ void logCapturedResults()
    mergedTable.reserve(CTCalibration::NUM_CT_TYPES + NUM_CT_INPUTS);
    for (const CTCalibration::CtTypePreset& preset : CTCalibration::CT_TYPE_TABLE)
    {
-      mergedTable.push_back({ preset.displayName, preset.ratedAmps, preset.ampsPerVolt, preset.phaseOffsetDeg, false, false });
+      mergedTable.push_back({ preset.displayName, preset.ratedAmps, preset.ampsPerVolt, preset.phaseOffsetDeg, preset.showInDisplay, false, false });
    }
 
    for (size_t i = 0; i < NUM_CT_INPUTS; i++)
@@ -1285,6 +1286,7 @@ void logCapturedResults()
             capturedResults[i].ampsPerVolt,
             offsetDeg,
             true,
+            true,
             true
          });
       }
@@ -1314,8 +1316,8 @@ void logCapturedResults()
            << "{\n"
            << "   ///\n"
            << "   /// <summary>\n"
-           << "   /// Editable CT type preset (display label, rated amps, A/V gain, and phase offset\n"
-           << "   /// relative to the reference CT).\n"
+           << "   /// Editable CT type preset (display label, rated amps, A/V gain, phase offset\n"
+           << "   /// relative to the reference CT, and whether it is shown in the touch display UI).\n"
            << "   /// </summary>\n"
            << "   ///\n"
            << "   struct CtTypePreset\n"
@@ -1324,6 +1326,7 @@ void logCapturedResults()
            << "      uint16_t ratedAmps;\n"
            << "      float ampsPerVolt;\n"
            << "      float phaseOffsetDeg;\n"
+           << "      bool showInDisplay;\n"
            << "   };\n\n"
            << "   // Nominal 9V AC wall-wart + ZMPT101B + reference CT phase lead at 60 Hz (degrees).\n";
 
@@ -1347,7 +1350,7 @@ void logCapturedResults()
    snippet << "   // Editable CT type presets. Append new calibrated CTs at the end to preserve saved NVS indices.\n"
            << "   inline constexpr size_t NUM_CT_TYPES = " << mergedTable.size() << ";\n"
            << "   inline constexpr std::array<CtTypePreset, NUM_CT_TYPES> CT_TYPE_TABLE = { {\n"
-           << "      // { label, ratedAmps, ampsPerVolt, phaseOffsetDeg }\n";
+           << "      // { label, ratedAmps, ampsPerVolt, phaseOffsetDeg, showInDisplay }\n";
    for (const MergedCtEntry& entry : mergedTable)
    {
       std::string quotedName = "\"" + entry.displayName + "\",";
@@ -1356,12 +1359,13 @@ void logCapturedResults()
       std::ostringstream avCol;
       avCol << std::fixed << std::setprecision(2) << entry.ampsPerVolt << "f,";
       std::ostringstream offCol;
-      offCol << std::fixed << std::showpos << std::setprecision(2) << entry.phaseOffsetDeg << "f";
+      offCol << std::fixed << std::showpos << std::setprecision(2) << entry.phaseOffsetDeg << "f,";
 
       snippet << "      { " << std::left << std::setw(8) << quotedName
               << " " << std::setw(4) << ampsCol.str()
               << " " << std::right << std::setw(8) << avCol.str()
-              << " " << std::setw(7) << offCol.str() << " },";
+              << " " << std::setw(8) << offCol.str()
+              << " " << std::left << std::setw(5) << (entry.showInDisplay ? "true" : "false") << " },";
       if (entry.isNew)
       {
          snippet << "  // new";

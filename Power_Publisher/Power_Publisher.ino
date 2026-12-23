@@ -1973,10 +1973,55 @@ constexpr int16_t SETTINGS_CORNER_RADIUS = 8;
 constexpr int16_t SETTINGS_CH_BOX_HEIGHT = 52;
 constexpr int16_t SETTINGS_OPTION_BOX_HEIGHT = 52;
 constexpr int16_t SETTINGS_OK_BOX_HEIGHT = 54;
+
+///
+/// <summary>
+/// Counts CT type presets in CT_TYPE_TABLE that are shown in the touch settings UI.
+/// </summary>
+/// <returns>Number of display-selectable CT type presets.</returns>
+///
+constexpr size_t countDisplayCtTypes()
+{
+   size_t count = 0;
+   for (size_t i = 0; i < NUM_AMP_OPTIONS; i++)
+   {
+      if (CT_TYPE_TABLE[i].showInDisplay)
+      {
+         count++;
+      }
+   }
+   return count;
+}
+
+constexpr size_t NUM_DISPLAY_AMP_OPTIONS = countDisplayCtTypes();
+
+///
+/// <summary>
+/// Builds the ordered list of CT_TYPE_TABLE indices shown in the touch settings UI.
+/// </summary>
+/// <returns>Array of CT_TYPE_TABLE preset indices visible on the display.</returns>
+///
+constexpr std::array<size_t, NUM_DISPLAY_AMP_OPTIONS> buildDisplayCtTypeIndices()
+{
+   std::array<size_t, NUM_DISPLAY_AMP_OPTIONS> indices = {};
+   size_t pos = 0;
+   for (size_t i = 0; i < NUM_AMP_OPTIONS; i++)
+   {
+      if (CT_TYPE_TABLE[i].showInDisplay)
+      {
+         indices[pos++] = i;
+      }
+   }
+   return indices;
+}
+
+constexpr std::array<size_t, NUM_DISPLAY_AMP_OPTIONS> DISPLAY_CT_TYPE_INDICES = buildDisplayCtTypeIndices();
+
 constexpr size_t CHANNEL_GRID_COLS = 2;
 constexpr size_t CHANNEL_GRID_ROWS = NUM_CT_INPUTS / CHANNEL_GRID_COLS;
-constexpr size_t AMP_GRID_COLS = 5;
-constexpr size_t AMP_GRID_ROWS = (NUM_AMP_OPTIONS + AMP_GRID_COLS - 1) / AMP_GRID_COLS;
+constexpr size_t MAX_AMP_GRID_COLS = 5;
+constexpr size_t AMP_GRID_COLS = NUM_DISPLAY_AMP_OPTIONS < MAX_AMP_GRID_COLS ? NUM_DISPLAY_AMP_OPTIONS : MAX_AMP_GRID_COLS;
+constexpr size_t AMP_GRID_ROWS = (NUM_DISPLAY_AMP_OPTIONS + AMP_GRID_COLS - 1) / AMP_GRID_COLS;
 constexpr size_t NUM_VOLTAGE_OPTIONS = 2;
 constexpr uint16_t SWAP_HOLD_MS = 500;
 constexpr uint16_t PAUSE_HOLD_MS = 1000;
@@ -2000,7 +2045,7 @@ bool holdTriggeredSwap = false;
 int16_t settingsChannelHeaderY = 0;
 std::array<Rect16, NUM_CT_INPUTS> channelBoxRects = {};
 std::array<bool, NUM_CT_INPUTS> settingsChannelConnected = {};
-std::array<Rect16, NUM_AMP_OPTIONS> ampBoxRects = {};
+std::array<Rect16, NUM_DISPLAY_AMP_OPTIONS> ampBoxRects = {};
 std::array<Rect16, NUM_VOLTAGE_OPTIONS> voltageBoxRects = {};
 Rect16 selectedTrashIconRect;
 Rect16 selectedEditIconRect;
@@ -2350,14 +2395,34 @@ void drawSettingsChannelBox(size_t index)
 
 ///
 /// <summary>
+/// Finds the settings grid button index for a CT_TYPE_TABLE preset index.
+/// </summary>
+/// <param name="typeIndex">CT_TYPE_TABLE index (or CUSTOM_CT_TYPE_INDEX).</param>
+/// <returns>Display button index, or NUM_DISPLAY_AMP_OPTIONS if hidden or custom.</returns>
+///
+size_t findDisplayAmpIndex(uint8_t typeIndex)
+{
+   for (size_t i = 0; i < NUM_DISPLAY_AMP_OPTIONS; i++)
+   {
+      if (DISPLAY_CT_TYPE_INDICES[i] == typeIndex)
+      {
+         return i;
+      }
+   }
+   return NUM_DISPLAY_AMP_OPTIONS;
+}
+
+///
+/// <summary>
 /// Draws a single CT type preset button in the settings grid.
 /// </summary>
-/// <param name="index">Preset index (0 to NUM_AMP_OPTIONS - 1).</param>
+/// <param name="displayIndex">Button index (0 to NUM_DISPLAY_AMP_OPTIONS - 1).</param>
 ///
-void drawSettingsAmpBox(size_t index)
+void drawSettingsAmpBox(size_t displayIndex)
 {
-   const Rect16& rect = ampBoxRects[index];
-   const bool selected = (ctTypeIndices[selectedSettingsChannel] == index);
+   const size_t typeIndex = DISPLAY_CT_TYPE_INDICES[displayIndex];
+   const Rect16& rect = ampBoxRects[displayIndex];
+   const bool selected = (ctTypeIndices[selectedSettingsChannel] == typeIndex);
    const Color bg = selected ? Color::DARKGREEN : Color::BLUE;
    const Color border = selected ? Color::WHITE : Color::GRAY;
 
@@ -2368,7 +2433,7 @@ void drawSettingsAmpBox(size_t index)
       sketch.arduino.display.drawRoundRect(rect.left() + 1, rect.top() + 1, rect.width - 2, rect.height - 2, SETTINGS_CORNER_RADIUS, static_cast<uint16_t>(border));
    }
 
-   const char* label = CT_TYPE_TABLE[index].displayName;
+   const char* label = CT_TYPE_TABLE[typeIndex].displayName;
    uint8_t labelTextSize = TABLE_TEXT_SIZE;
    sketch.arduino.setTextSize(labelTextSize);
    int16_t tw = sketch.arduino.display.textWidth(label);
@@ -2424,7 +2489,7 @@ void drawSettingsVoltageBox(size_t index)
 void drawSettingsSelectedChannelDetails()
 {
    sketch.arduino.startWrite();
-   for (size_t i = 0; i < NUM_AMP_OPTIONS; i++)
+   for (size_t i = 0; i < NUM_DISPLAY_AMP_OPTIONS; i++)
    {
       drawSettingsAmpBox(i);
    }
@@ -2467,13 +2532,15 @@ void selectSettingsChannel(size_t channel)
    uint8_t newCtType = ctTypeIndices[channel];
    if (prevCtType != newCtType)
    {
-      if (prevCtType < NUM_AMP_OPTIONS)
+      size_t prevDisplayIndex = findDisplayAmpIndex(prevCtType);
+      if (prevDisplayIndex < NUM_DISPLAY_AMP_OPTIONS)
       {
-         drawSettingsAmpBox(prevCtType);
+         drawSettingsAmpBox(prevDisplayIndex);
       }
-      if (newCtType < NUM_AMP_OPTIONS)
+      size_t newDisplayIndex = findDisplayAmpIndex(newCtType);
+      if (newDisplayIndex < NUM_DISPLAY_AMP_OPTIONS)
       {
-         drawSettingsAmpBox(newCtType);
+         drawSettingsAmpBox(newDisplayIndex);
       }
    }
 
@@ -2579,7 +2646,7 @@ void drawSettingsView()
    const int16_t ampBoxH = optionBoxH;
    const int16_t ampBoxW = (contentW - static_cast<int16_t>(AMP_GRID_COLS - 1) * SETTINGS_GAP) / static_cast<int16_t>(AMP_GRID_COLS);
 
-   for (size_t i = 0; i < NUM_AMP_OPTIONS; i++)
+   for (size_t i = 0; i < NUM_DISPLAY_AMP_OPTIONS; i++)
    {
       const size_t col = i % AMP_GRID_COLS;
       const size_t row = i / AMP_GRID_COLS;
@@ -3382,7 +3449,7 @@ void handleTouch()
                   clearChannelSettings(selectedSettingsChannel);
                   sketch.arduino.startWrite();
                   drawSettingsChannelBox(selectedSettingsChannel);
-                  for (size_t opt = 0; opt < NUM_AMP_OPTIONS; opt++)
+                  for (size_t opt = 0; opt < NUM_DISPLAY_AMP_OPTIONS; opt++)
                   {
                      drawSettingsAmpBox(opt);
                   }
@@ -3424,18 +3491,20 @@ void handleTouch()
       return;
    }
 
-   for (size_t i = 0; i < NUM_AMP_OPTIONS; i++)
+   for (size_t i = 0; i < NUM_DISPLAY_AMP_OPTIONS; i++)
    {
       if (inRect(ampBoxRects[i], tp.x, tp.y))
       {
-         if (ctTypeIndices[selectedSettingsChannel] != i)
+         const size_t typeIndex = DISPLAY_CT_TYPE_INDICES[i];
+         if (ctTypeIndices[selectedSettingsChannel] != typeIndex)
          {
             uint8_t prevCtType = ctTypeIndices[selectedSettingsChannel];
-            saveCtPreset(selectedSettingsChannel, i);
+            saveCtPreset(selectedSettingsChannel, typeIndex);
             sketch.arduino.startWrite();
-            if (prevCtType < NUM_AMP_OPTIONS)
+            size_t prevDisplayIndex = findDisplayAmpIndex(prevCtType);
+            if (prevDisplayIndex < NUM_DISPLAY_AMP_OPTIONS)
             {
-               drawSettingsAmpBox(prevCtType);
+               drawSettingsAmpBox(prevDisplayIndex);
             }
             drawSettingsAmpBox(i);
             drawSettingsChannelBox(selectedSettingsChannel);
