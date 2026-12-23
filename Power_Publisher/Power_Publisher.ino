@@ -1995,13 +1995,10 @@ constexpr size_t countDisplayCtTypes()
 
 constexpr size_t NUM_DISPLAY_AMP_OPTIONS = countDisplayCtTypes();
 
-///
-/// <summary>
-/// Builds the ordered list of CT_TYPE_TABLE indices shown in the touch settings UI.
-/// </summary>
-/// <returns>Array of CT_TYPE_TABLE preset indices visible on the display.</returns>
-///
-constexpr std::array<size_t, NUM_DISPLAY_AMP_OPTIONS> buildDisplayCtTypeIndices()
+// Ordered list of CT_TYPE_TABLE indices shown in the touch settings UI (initialized via
+// an inline constexpr lambda so Visual Micro's .ino prototype extractor doesn't emit a
+// broken forward declaration with stripped std::array template arguments).
+constexpr std::array<size_t, NUM_DISPLAY_AMP_OPTIONS> DISPLAY_CT_TYPE_INDICES = []() constexpr
 {
    std::array<size_t, NUM_DISPLAY_AMP_OPTIONS> indices = {};
    size_t pos = 0;
@@ -2013,9 +2010,7 @@ constexpr std::array<size_t, NUM_DISPLAY_AMP_OPTIONS> buildDisplayCtTypeIndices(
       }
    }
    return indices;
-}
-
-constexpr std::array<size_t, NUM_DISPLAY_AMP_OPTIONS> DISPLAY_CT_TYPE_INDICES = buildDisplayCtTypeIndices();
+}();
 
 constexpr size_t CHANNEL_GRID_COLS = 2;
 constexpr size_t CHANNEL_GRID_ROWS = NUM_CT_INPUTS / CHANNEL_GRID_COLS;
