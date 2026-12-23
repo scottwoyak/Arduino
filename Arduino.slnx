@@ -599,12 +599,6 @@
     <Platform Solution="*|Any CPU" Project="ARM" />
     <Deploy />
   </Project>
-  <Project Path="Light_Monitor/Light_Monitor.vcxproj" Id="00000000-0000-0000-0000-000000000063">
-    <Platform Solution="*|Any CPU" Project="ARM" />
-    <Deploy Solution="*|ARM" />
-    <Deploy Solution="*|ARM64" />
-    <Deploy Solution="Debug|Any CPU" />
-  </Project>
   <Project Path="Logger/Logger.vcxproj" Id="00000000-0000-0000-0000-000000000064">
     <Platform Solution="*|Any CPU" Project="ARM" />
     <Deploy />

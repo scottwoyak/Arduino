@@ -7,9 +7,9 @@
 // presence monitoring, OTA firmware updates, logging, and remote commands.
 //
 // Light logic (AUTO mode):
-// - Turns ON (at brightnessPct PWM duty) when ItemDetected is true (1).
-// - Turns OFF immediately when ItemDetected is false (0) or when telemetry goes stale
-//   for TELEMETRY_STALE_TIMEOUT_S seconds.
+// - Fades ON (to brightnessPct PWM duty over fadeOnMs) when ItemDetected is true (1).
+// - Fades OFF (to 0% duty over fadeOffMs) when ItemDetected is false (0) or when
+//   telemetry goes stale for TELEMETRY_STALE_TIMEOUT_S seconds.
 //
 // Subscribed telemetry topic (via structured metadata filter on site/location/
 // group=Presence/quantity=ItemDetected; site defaults to Bragg and location is prompted
@@ -17,12 +17,14 @@
 // - <Site>/Presence/<Location>/ItemDetected: Digital OUT pin presence state (0 or 1)
 //
 // DeviceServer commands:
-// - GetState (gs):            Reports light state, brightness, and mode.
+// - GetState (gs):            Reports light state, brightness, fade times, and mode.
 // - GetReadings (gr):         Reports latest ItemDetected telemetry state and light state.
 // - On:                       Forces the light ON (manual override).
 // - Off:                      Forces the light OFF (manual override).
 // - Auto:                     Returns the light to automatic presence control.
 // - SetBrightness (sb) <pct>: Sets and persists PWM brightness when ON (1 - 100%).
+// - SetFadeOn (sfon) <ms>:    Sets and persists fade-on duration in ms (0 - 60000).
+// - SetFadeOff (sfoff) <ms>:  Sets and persists fade-off duration in ms (0 - 60000).
 //
 // Hardware: Waveshare ESP32-S3-Zero with:
 // - MOSFET trigger module wired to GPIO 3 (TRIG/PWM) and shared GND, with the LED strip
@@ -30,6 +32,7 @@
 //
 
 #include <Arduino.h>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <sstream>
@@ -40,8 +43,10 @@
 #include "LibraryVersion.h"
 #include "Logger.h"
 #include "SerialX.h"
+#include "Stopwatch.h"
 #include "TelemetryClient.h"
 #include "Timer.h"
+#include "Util.h"
 
 #include "WiFiSettings.h"
 
@@ -70,7 +75,14 @@ constexpr uint8_t DEFAULT_BRIGHTNESS_PCT = 100;
 constexpr uint8_t MIN_BRIGHTNESS_PCT = 1;
 constexpr uint8_t MAX_BRIGHTNESS_PCT = 100;
 
+constexpr uint16_t DEFAULT_FADE_ON_MS = 500;
+constexpr uint16_t DEFAULT_FADE_OFF_MS = 500;
+constexpr uint16_t MIN_FADE_MS = 0;
+constexpr uint16_t MAX_FADE_MS = 60000;
+
 constexpr auto BRIGHTNESS_PREF_KEY = "brightness";
+constexpr auto FADE_ON_PREF_KEY = "fadeOnMs";
+constexpr auto FADE_OFF_PREF_KEY = "fadeOffMs";
 
 ///
 /// <summary>
@@ -99,9 +111,9 @@ TelemetryConfig TELEMETRY_CONFIG = {};
 /// Commands registered with DeviceServerClient, listed by "Help" after the built-ins.
 /// </summary>
 ///
-constexpr uint8_t NUM_LIGHT_COMMANDS = 5;
+constexpr uint8_t NUM_LIGHT_COMMANDS = 7;
 constexpr std::array<DeviceServerClient::CommandInfo, NUM_LIGHT_COMMANDS> LIGHT_COMMANDS = {{
-   { "GetState", "Reports the current light state, brightness, and mode", { "gs" } },
+   { "GetState", "Reports the current light state, brightness, fade times, and mode", { "gs" } },
    { "On", "Turns the light on and holds it on until Off or Auto is issued" },
    { "Off", "Turns the light off and holds it off until On or Auto is issued" },
    { "Auto", "Returns the light to automatic presence-telemetry control" },
@@ -111,6 +123,22 @@ constexpr std::array<DeviceServerClient::CommandInfo, NUM_LIGHT_COMMANDS> LIGHT_
       { "sb" },
       {
          { "percent", "PWM brightness percentage (1-100)", true },
+      },
+   },
+   {
+      "SetFadeOn",
+      "Sets and persists the fade-on duration in milliseconds (0-60000)",
+      { "sfon" },
+      {
+         { "ms", "Fade-on duration in milliseconds (0-60000)", true },
+      },
+   },
+   {
+      "SetFadeOff",
+      "Sets and persists the fade-off duration in milliseconds (0-60000)",
+      { "sfoff" },
+      {
+         { "ms", "Fade-off duration in milliseconds (0-60000)", true },
       },
    },
 }};
@@ -123,6 +151,17 @@ bool telemetryReceived = false;
 
 // Configurable settings persisted in Preferences (NVS).
 uint8_t brightnessPct = DEFAULT_BRIGHTNESS_PCT;
+uint16_t fadeOnMs = DEFAULT_FADE_ON_MS;
+uint16_t fadeOffMs = DEFAULT_FADE_OFF_MS;
+
+// Active PWM fade state (perceptual gamma-2.0 curve in normalized 0.0-1.0 space).
+uint32_t currentDuty = 0;
+uint32_t fadeTargetDuty = 0;
+float fadeStartLevel = 0.0f;
+float fadeTargetLevel = 0.0f;
+double fadeDurationMs = 0.0;
+bool fading = false;
+Stopwatch fadeStopwatch(false);
 
 TimerSecs telemetryStaleTimer(TELEMETRY_STALE_TIMEOUT_S);
 LightMode lightMode = LightMode::AUTO;
@@ -151,29 +190,148 @@ const char* modeText(LightMode mode)
 
 ///
 /// <summary>
-/// Updates the MOSFET LEDC PWM duty cycle to reflect the current lightOn state and
-/// brightnessPct setting.
+/// Computes the LEDC PWM duty cycle corresponding to the configured brightnessPct when on.
 /// </summary>
+/// <returns>PWM duty cycle (0 - PWM_MAX_DUTY).</returns>
 ///
-void applyPwmOutput()
+uint32_t targetOnDuty()
 {
-   uint32_t duty = lightOn ? (PWM_MAX_DUTY * brightnessPct) / MAX_BRIGHTNESS_PCT : 0;
-   ledcWrite(MOSFET_PIN, duty);
+   return (PWM_MAX_DUTY * brightnessPct) / MAX_BRIGHTNESS_PCT;
 }
 
 ///
 /// <summary>
-/// Drives the MOSFET PWM output to turn the LED strip on or off, and logs state transitions
-/// via Logger.
+/// Converts a linear PWM duty cycle into a perceptual gamma-2.0 brightness level (0.0 - 1.0).
 /// </summary>
-/// <param name="on">True to turn the LED strip on; false to turn it off.</param>
+/// <param name="duty">PWM duty cycle (0 - PWM_MAX_DUTY).</param>
+/// <returns>Normalized perceptual level in [0.0, 1.0].</returns>
+///
+float dutyToLevel(uint32_t duty)
+{
+   if (duty == 0)
+   {
+      return 0.0f;
+   }
+   if (duty >= PWM_MAX_DUTY)
+   {
+      return 1.0f;
+   }
+   return std::sqrt(static_cast<float>(duty) / PWM_MAX_DUTY);
+}
+
+///
+/// <summary>
+/// Converts a perceptual gamma-2.0 brightness level (0.0 - 1.0) into a linear PWM duty cycle.
+/// </summary>
+/// <param name="level">Normalized perceptual level in [0.0, 1.0].</param>
+/// <returns>PWM duty cycle (0 - PWM_MAX_DUTY).</returns>
+///
+uint32_t levelToDuty(float level)
+{
+   if (level <= 0.0f)
+   {
+      return 0;
+   }
+   if (level >= 1.0f)
+   {
+      return PWM_MAX_DUTY;
+   }
+   return static_cast<uint32_t>(std::lround(level * level * PWM_MAX_DUTY));
+}
+
+///
+/// <summary>
+/// Stops any active fade and immediately writes the given PWM duty cycle to the MOSFET pin.
+/// </summary>
+/// <param name="duty">PWM duty cycle (0 - PWM_MAX_DUTY).</param>
+///
+void setDutyImmediate(uint32_t duty)
+{
+   fading = false;
+   fadeStopwatch.stop();
+   currentDuty = duty;
+   fadeTargetDuty = duty;
+   ledcWrite(MOSFET_PIN, currentDuty);
+}
+
+///
+/// <summary>
+/// Starts a perceptual fade from the current PWM duty cycle to targetDuty, scaling duration
+/// proportionally when reversing mid-fade so transition speed remains consistent.
+/// </summary>
+/// <param name="targetDuty">Destination PWM duty cycle (0 - PWM_MAX_DUTY).</param>
+/// <param name="fullDurationMs">Configured full-scale fade duration in milliseconds (0 = instant).</param>
+///
+void startFade(uint32_t targetDuty, uint16_t fullDurationMs)
+{
+   if (targetDuty == currentDuty || fullDurationMs == 0)
+   {
+      setDutyImmediate(targetDuty);
+      return;
+   }
+
+   fadeStartLevel = dutyToLevel(currentDuty);
+   fadeTargetLevel = dutyToLevel(targetDuty);
+   fadeTargetDuty = targetDuty;
+
+   float fullSpan = dutyToLevel(targetOnDuty());
+   float deltaLevel = std::fabs(fadeTargetLevel - fadeStartLevel);
+   float fraction = (fullSpan > 0.0f) ? std::min(1.0f, deltaLevel / fullSpan) : 1.0f;
+   fadeDurationMs = fullDurationMs * fraction;
+
+   if (fadeDurationMs <= 0.0)
+   {
+      setDutyImmediate(targetDuty);
+      return;
+   }
+
+   fading = true;
+   fadeStopwatch.reset();
+   fadeStopwatch.start();
+}
+
+///
+/// <summary>
+/// Advances any active PWM fade based on elapsed time since the fade started.
+/// </summary>
+///
+void updateFade()
+{
+   if (!fading)
+   {
+      return;
+   }
+
+   double elapsedMs = fadeStopwatch.elapsedMillis();
+   if (elapsedMs >= fadeDurationMs)
+   {
+      setDutyImmediate(fadeTargetDuty);
+      return;
+   }
+
+   float progress = static_cast<float>(elapsedMs / fadeDurationMs);
+   float level = fadeStartLevel + (fadeTargetLevel - fadeStartLevel) * progress;
+   uint32_t nextDuty = levelToDuty(level);
+   if (nextDuty != currentDuty)
+   {
+      currentDuty = nextDuty;
+      ledcWrite(MOSFET_PIN, currentDuty);
+   }
+}
+
+///
+/// <summary>
+/// Starts fading the MOSFET PWM output to turn the LED strip on or off, and logs state
+/// transitions via Logger.
+/// </summary>
+/// <param name="on">True to fade the LED strip on; false to fade it off.</param>
 /// <param name="reason">Short description of why the light changed state.</param>
 ///
 void setLight(bool on, const char* reason)
 {
    bool changed = (on != lightOn);
    lightOn = on;
-   applyPwmOutput();
+   startFade(on ? targetOnDuty() : 0, on ? fadeOnMs : fadeOffMs);
 
    if (changed)
    {
@@ -186,26 +344,36 @@ void setLight(bool on, const char* reason)
 
 ///
 /// <summary>
-/// Loads persisted brightness setting from Preferences (NVS), falling back to default
-/// for any missing or out-of-range value.
+/// Loads persisted brightness and fade duration settings from Preferences (NVS), falling back
+/// to defaults for any missing or out-of-range values.
 /// </summary>
 ///
 void loadSettings()
 {
    sketch.arduino.preferences.begin(PREFERENCES_NAMESPACE, true);
    uint8_t savedBrightness = sketch.arduino.preferences.getUChar(BRIGHTNESS_PREF_KEY, DEFAULT_BRIGHTNESS_PCT);
+   uint16_t savedFadeOnMs = sketch.arduino.preferences.getUShort(FADE_ON_PREF_KEY, DEFAULT_FADE_ON_MS);
+   uint16_t savedFadeOffMs = sketch.arduino.preferences.getUShort(FADE_OFF_PREF_KEY, DEFAULT_FADE_OFF_MS);
    sketch.arduino.preferences.end();
 
    if (savedBrightness >= MIN_BRIGHTNESS_PCT && savedBrightness <= MAX_BRIGHTNESS_PCT)
    {
       brightnessPct = savedBrightness;
    }
+   if (savedFadeOnMs <= MAX_FADE_MS)
+   {
+      fadeOnMs = savedFadeOnMs;
+   }
+   if (savedFadeOffMs <= MAX_FADE_MS)
+   {
+      fadeOffMs = savedFadeOffMs;
+   }
 }
 
 ///
 /// <summary>
 /// Persists brightnessPct to Preferences (NVS) and immediately updates the PWM output if
-/// the light is currently on.
+/// the light is currently on (or re-targets an in-progress fade-on).
 /// </summary>
 /// <param name="percent">New PWM brightness percentage (1-100).</param>
 ///
@@ -215,7 +383,63 @@ void saveBrightness(uint8_t percent)
    sketch.arduino.preferences.begin(PREFERENCES_NAMESPACE, false);
    sketch.arduino.preferences.putUChar(BRIGHTNESS_PREF_KEY, brightnessPct);
    sketch.arduino.preferences.end();
-   applyPwmOutput();
+
+   if (lightOn)
+   {
+      if (fading)
+      {
+         startFade(targetOnDuty(), fadeOnMs);
+      }
+      else
+      {
+         setDutyImmediate(targetOnDuty());
+      }
+   }
+}
+
+///
+/// <summary>
+/// Persists a fade duration setting (in milliseconds) to Preferences (NVS).
+/// </summary>
+/// <param name="prefKey">Preferences key under PREFERENCES_NAMESPACE.</param>
+/// <param name="setting">Pointer to the in-memory fade duration variable to update.</param>
+/// <param name="ms">New fade duration in milliseconds.</param>
+///
+void saveFadeDuration(const char* prefKey, uint16_t* setting, uint16_t ms)
+{
+   ASSERT(prefKey != nullptr);
+   ASSERT(setting != nullptr);
+
+   *setting = ms;
+   sketch.arduino.preferences.begin(PREFERENCES_NAMESPACE, false);
+   sketch.arduino.preferences.putUShort(prefKey, ms);
+   sketch.arduino.preferences.end();
+}
+
+///
+/// <summary>
+/// Parses a single integer command argument within [minVal, maxVal] with no trailing tokens.
+/// </summary>
+/// <param name="stream">Command argument stream positioned after the verb.</param>
+/// <param name="minVal">Minimum allowed value (inclusive).</param>
+/// <param name="maxVal">Maximum allowed value (inclusive).</param>
+/// <param name="result">Pointer receiving the parsed integer on success.</param>
+/// <returns>True if a valid integer in range was parsed with no extra tokens; otherwise false.</returns>
+///
+bool parseIntArg(std::istringstream* stream, int32_t minVal, int32_t maxVal, int32_t* result)
+{
+   ASSERT(stream != nullptr);
+   ASSERT(result != nullptr);
+
+   int32_t value = 0;
+   std::string extra;
+   if (!(*stream >> value) || (*stream >> extra) || value < minVal || value > maxVal)
+   {
+      return false;
+   }
+
+   *result = value;
+   return true;
 }
 
 ///
@@ -300,7 +524,7 @@ std::string formatReadings()
 
 ///
 /// <summary>
-/// Handles sketch-specific light and PWM brightness commands registered via
+/// Handles sketch-specific light, PWM brightness, and fade duration commands registered via
 /// sketch.setCommandHandler().
 /// </summary>
 /// <param name="command">Full command text received from the DeviceServer.</param>
@@ -315,7 +539,9 @@ void onLightCommand(const char* command)
    {
       std::ostringstream out;
       out << (lightOn ? "ON" : "OFF") << " (" << modeText(lightMode) << ")"
-          << ", brightness = " << static_cast<uint16_t>(brightnessPct) << "%";
+          << ", brightness = " << static_cast<uint16_t>(brightnessPct) << "%"
+          << ", fadeOn = " << fadeOnMs << "ms"
+          << ", fadeOff = " << fadeOffMs << "ms";
       DeviceServerClient::respond(out.str().c_str());
    }
    else if (strcasecmp(verb.c_str(), "On") == 0)
@@ -340,8 +566,7 @@ void onLightCommand(const char* command)
    else if (strcasecmp(verb.c_str(), "SetBrightness") == 0)
    {
       int32_t value = 0;
-      std::string extra;
-      if (!(stream >> value) || (stream >> extra) || value < MIN_BRIGHTNESS_PCT || value > MAX_BRIGHTNESS_PCT)
+      if (!parseIntArg(&stream, MIN_BRIGHTNESS_PCT, MAX_BRIGHTNESS_PCT, &value))
       {
          DeviceServerClient::respond("Error: percent must be an integer between 1 and 100");
          return;
@@ -349,6 +574,30 @@ void onLightCommand(const char* command)
       saveBrightness(static_cast<uint8_t>(value));
       Logger.log("Updated brightness = " + std::to_string(brightnessPct) + "%", LogSeverity::INFO, "Light");
       DeviceServerClient::respond(("Saved brightness = " + std::to_string(brightnessPct) + "%").c_str());
+   }
+   else if (strcasecmp(verb.c_str(), "SetFadeOn") == 0)
+   {
+      int32_t value = 0;
+      if (!parseIntArg(&stream, MIN_FADE_MS, MAX_FADE_MS, &value))
+      {
+         DeviceServerClient::respond("Error: ms must be an integer between 0 and 60000");
+         return;
+      }
+      saveFadeDuration(FADE_ON_PREF_KEY, &fadeOnMs, static_cast<uint16_t>(value));
+      Logger.log("Updated fadeOn = " + std::to_string(fadeOnMs) + "ms", LogSeverity::INFO, "Light");
+      DeviceServerClient::respond(("Saved fadeOn = " + std::to_string(fadeOnMs) + "ms").c_str());
+   }
+   else if (strcasecmp(verb.c_str(), "SetFadeOff") == 0)
+   {
+      int32_t value = 0;
+      if (!parseIntArg(&stream, MIN_FADE_MS, MAX_FADE_MS, &value))
+      {
+         DeviceServerClient::respond("Error: ms must be an integer between 0 and 60000");
+         return;
+      }
+      saveFadeDuration(FADE_OFF_PREF_KEY, &fadeOffMs, static_cast<uint16_t>(value));
+      Logger.log("Updated fadeOff = " + std::to_string(fadeOffMs) + "ms", LogSeverity::INFO, "Light");
+      DeviceServerClient::respond(("Saved fadeOff = " + std::to_string(fadeOffMs) + "ms").c_str());
    }
    else
    {
@@ -387,4 +636,5 @@ void loop()
 {
    sketch.loop();
    updateAutoLight();
+   updateFade();
 }
