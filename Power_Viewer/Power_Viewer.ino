@@ -21,25 +21,18 @@
 // configures the $/kWh electricity rate; tapping the values column of any bar chart
 // switches units, cycling kWh -> $ -> % of Total or kW -> $/hr -> % of Total in Details),
 // with the selected mode, units, and rate persisted in Preferences:
-// - Top (kW or $/hr, tap to cycle through 3 views):
+// - Top (kW or $/hr, tap to toggle between 2 views):
 //   1. Now Bars: Five 0-20 kW horizontal bars showing live power for Solar, Total,
 //      House, Garage, and Barn, followed by a center-zero (-20 to +20 kW) horizontal Net
 //      bar (orange left, green right, white zero line) with right-aligned readouts.
-//   2. Now Breakdown: A single center-zero (-20 to +20 kW) horizontal stacked bar
-//      with stacked House/Garage/Barn extending left, Solar extending right, and a vertical
-//      white Net marker line, followed by a Barn, Garage, House, Solar, and Net table.
-//   3. Today History: A 24-hour center-zero chart anchored at local midnight showing
+//   2. Today History: A 24-hour center-zero chart anchored at local midnight showing
 //      per-column average power (Solar green on top, Consumption blue on bottom, 20 kW full
 //      scale), followed by live Usage, Solar, and Net totals.
-// - Bottom (kWh or $, tap to toggle between 2 views):
-//   1. Today Bars: Five 0-200 kWh horizontal bars showing daily energy for Solar,
-//      Total, House, Garage, and Barn, followed by a center-zero (-200 to +200 kWh)
-//      horizontal Net bar (orange left, green right, white zero line) with right-aligned
-//      today and bracketed yesterday-at-current-time readouts.
-//   2. Today Breakdown: A single center-zero (-200 to +200 kWh) horizontal stacked bar
-//      with stacked House/Garage/Barn extending left, Solar extending right, and a vertical
-//      white Net marker line, followed by a Barn, Garage, House, Solar, and Net table
-//      with yesterday-at-current-time values underneath on large displays.
+// - Bottom (kWh or $):
+//   Today Bars: Five 0-100/200 kWh horizontal bars showing daily energy for Solar, Total,
+//   House, Garage, and Barn, followed by a center-zero (-100/200 to +100/200 kWh)
+//   horizontal Net bar (orange left, green right, white zero line) with right-aligned
+//   today and bracketed yesterday-at-current-time readouts.
 //
 // The layout adapts at runtime to the display's dimensions, supporting both large
 // displays (e.g. the 480x320 Hosyond ESP32-S3 Viewer board) and compact displays
@@ -101,7 +94,6 @@ constexpr auto TODAY_CHART_DAY_PREF_KEY = "todayDay";
 constexpr auto TODAY_CHART_BINS_PREF_KEY = "todayKwBins";
 constexpr auto LEGACY_TODAY_CHART_BINS_PREF_KEY = "todayBins";
 constexpr auto NOW_VIEW_PREF_KEY = "nowView";
-constexpr auto TODAY_VIEW_PREF_KEY = "todayView";
 constexpr auto EXPANDED_VIEW_PREF_KEY = "expandedView";
 constexpr auto EXPANDED_METRIC_PREF_KEY = "expMetric";
 constexpr auto UNIT_PREF_KEY = "unit";
@@ -110,7 +102,6 @@ constexpr auto RATE_PREF_KEY = "rate";
 constexpr uint16_t EMPTY_HUNDREDTHS_KW = 0xFFFF;
 constexpr uint16_t MAX_TODAY_CHART_COLS = 480;
 constexpr uint8_t NUM_MULTI_BARS = 5;
-constexpr uint8_t NUM_BREAKDOWN_COLS = 5;
 constexpr uint8_t NUM_EXPANDED_FIXED_ROWS = 3;
 constexpr uint8_t NUM_EXPANDED_LOCATION_GROUPS = 3;
 constexpr uint8_t NUM_TOP_CIRCUITS = 8;
@@ -150,10 +141,6 @@ constexpr int16_t CHART_LABEL_GAP_PX = 4;
 constexpr int16_t MULTI_BAR_ROW_GAP_LARGE_PX = 6;
 constexpr int16_t MULTI_BAR_ROW_GAP_SMALL_PX = 3;
 constexpr int16_t MULTI_BAR_MAX_HEIGHT_LARGE_PX = 22;
-constexpr int16_t BREAKDOWN_BAR_MAX_HEIGHT_PX = 60;
-constexpr int16_t BREAKDOWN_TABLE_GAP_LARGE_PX = 10;
-constexpr int16_t BREAKDOWN_TABLE_GAP_SMALL_PX = 2;
-constexpr int16_t BREAKDOWN_HEADER_GAP_PX = 2;
 constexpr size_t YESTERDAY_KWH_CHARS = 7;          // "[###.#]"
 constexpr size_t YESTERDAY_NET_KWH_CHARS = 8;      // "[+###.#]"
 constexpr size_t YESTERDAY_COST_CHARS = 9;         // "[$###.##]"
@@ -188,7 +175,6 @@ constexpr Color DELTA_POSITIVE_COLOR = Color::LIME;
 constexpr Color DELTA_NEGATIVE_COLOR = Color::DODGERBLUE;
 constexpr Color NET_POSITIVE_COLOR = Color::LIME;
 constexpr Color NET_NEGATIVE_COLOR = Color::ORANGE;
-constexpr Color NET_MARKER_COLOR = Color::WHITE;
 constexpr Color SOLAR_COLOR = Color::LIME;
 constexpr Color TOTAL_COLOR = Color::ORANGE;
 constexpr Color HOUSE_COLOR = Color::ROYALBLUE;
@@ -220,21 +206,7 @@ Timer chartSampleTimer(CHART_SAMPLE_MS);
 enum class TopViewMode : uint8_t
 {
    BARS = 0,
-   BREAKDOWN = 1,
    TODAY_HISTORY = 2,
-};
-
-constexpr uint8_t NUM_TOP_VIEW_MODES = 3;
-
-///
-/// <summary>
-/// Display modes for the bottom (kWh) section.
-/// </summary>
-///
-enum class BottomViewMode : uint8_t
-{
-   BARS = 0,
-   BREAKDOWN = 1,
 };
 
 ///
@@ -352,7 +324,6 @@ std::map<std::string, TrackedCircuit> dailyCircuits;
 std::map<std::string, TrackedCircuit> yesterdayCircuits;
 bool readingsDirty = false;
 TopViewMode topViewMode = TopViewMode::BARS;
-BottomViewMode bottomViewMode = BottomViewMode::BARS;
 bool showingExpandedToday = false;
 ExpandedMetric expandedMetric = ExpandedMetric::TODAY;
 DisplayUnit displayUnit = DisplayUnit::KW;
@@ -584,34 +555,6 @@ Field nowSolarField(&sketch.arduino, "Solar", "##.# kW", TABLE_TEXT_SIZE);
 Field nowNetField(&sketch.arduino, "Net", "+##.# kW", TABLE_TEXT_SIZE);
 FieldRow nowSummaryRow(&nowUsageField, &nowSolarField, &nowNetField, Color::GRAY);
 
-std::array<DisplayValue, NUM_BREAKDOWN_COLS> nowBreakdownValues = {
-   DisplayValue(&sketch.arduino, Format("##.# kW"), TABLE_TEXT_SIZE, DisplayValue::Alignment::CENTER),
-   DisplayValue(&sketch.arduino, Format("##.# kW"), TABLE_TEXT_SIZE, DisplayValue::Alignment::CENTER),
-   DisplayValue(&sketch.arduino, Format("##.# kW"), TABLE_TEXT_SIZE, DisplayValue::Alignment::CENTER),
-   DisplayValue(&sketch.arduino, Format("##.# kW"), TABLE_TEXT_SIZE, DisplayValue::Alignment::CENTER),
-   DisplayValue(&sketch.arduino, Format("+##.# kW"), TABLE_TEXT_SIZE, DisplayValue::Alignment::CENTER),
-};
-
-std::array<DisplayValue, NUM_BREAKDOWN_COLS> todayBreakdownValues = {
-   DisplayValue(&sketch.arduino, Format("###.# kWh"), TABLE_TEXT_SIZE, DisplayValue::Alignment::CENTER),
-   DisplayValue(&sketch.arduino, Format("###.# kWh"), TABLE_TEXT_SIZE, DisplayValue::Alignment::CENTER),
-   DisplayValue(&sketch.arduino, Format("###.# kWh"), TABLE_TEXT_SIZE, DisplayValue::Alignment::CENTER),
-   DisplayValue(&sketch.arduino, Format("###.# kWh"), TABLE_TEXT_SIZE, DisplayValue::Alignment::CENTER),
-   DisplayValue(&sketch.arduino, Format("+###.# kWh"), TABLE_TEXT_SIZE, DisplayValue::Alignment::CENTER),
-};
-
-std::array<DisplayValue, NUM_BREAKDOWN_COLS> todayBreakdownYesterdayValues = {
-   DisplayValue(&sketch.arduino, Format(YESTERDAY_KWH_CHARS), TABLE_TEXT_SIZE, DisplayValue::Alignment::CENTER),
-   DisplayValue(&sketch.arduino, Format(YESTERDAY_KWH_CHARS), TABLE_TEXT_SIZE, DisplayValue::Alignment::CENTER),
-   DisplayValue(&sketch.arduino, Format(YESTERDAY_KWH_CHARS), TABLE_TEXT_SIZE, DisplayValue::Alignment::CENTER),
-   DisplayValue(&sketch.arduino, Format(YESTERDAY_KWH_CHARS), TABLE_TEXT_SIZE, DisplayValue::Alignment::CENTER),
-   DisplayValue(&sketch.arduino, Format(YESTERDAY_NET_KWH_CHARS), TABLE_TEXT_SIZE, DisplayValue::Alignment::CENTER),
-};
-
-constexpr uint8_t BREAKDOWN_NET_COL = NUM_BREAKDOWN_COLS - 1;
-constexpr std::array<const char*, NUM_BREAKDOWN_COLS> BREAKDOWN_COL_LABELS = { "Barn", "Garage", "House", "Solar", "Net" };
-constexpr std::array<Color, BREAKDOWN_NET_COL> BREAKDOWN_COMPONENT_COLORS = { BARN_COLOR, GARAGE_COLOR, HOUSE_COLOR, SOLAR_COLOR };
-
 ///
 /// <summary>
 /// Holds the laid-out bar widgets and row Y coordinates for a 6-row horizontal bar
@@ -662,25 +605,6 @@ struct ExpandedBarLayout
 
 ///
 /// <summary>
-/// Holds the laid-out widget and coordinates for a Breakdown section's center-zero
-/// stacked horizontal bar and 5-column value table.
-/// </summary>
-///
-struct BreakdownLayout
-{
-   StackedCenterZeroHorizontalBar* bar = nullptr;
-   Rect16 barRect;
-   int16_t axisLabelY = 0;
-   int16_t tableHeaderY = 0;
-   int16_t tableValueY = 0;
-   int16_t tableYesterdayY = 0;
-   bool showTableHeaders = false;
-   bool showTableYesterday = false;
-   std::array<int16_t, NUM_BREAKDOWN_COLS> colCenterX = {};
-};
-
-///
-/// <summary>
 /// Stores a single column of the 24-hour Today (kW) chart as average power in hundredths
 /// of a kW (or EMPTY_HUNDREDTHS_KW when the column has not yet been recorded today).
 /// </summary>
@@ -695,8 +619,6 @@ MultiBarLayout nowMultiBar;
 MultiBarLayout todayMultiBar;
 ExpandedBarLayout expandedBarLayout;
 MovingBarChart* todayChart = nullptr;
-BreakdownLayout nowBreakdown;
-BreakdownLayout todayBreakdown;
 std::array<TodayChartSample, MAX_TODAY_CHART_COLS> todayChartSamples;
 
 Rect16 todayChartRect;
@@ -1189,98 +1111,6 @@ std::string formatRateValue(float rate)
 
 ///
 /// <summary>
-/// Updates and renders a Breakdown section's center-zero stacked horizontal bar (stacked
-/// House/Garage/Barn on the left, Solar on the right, and a vertical white Net marker line)
-/// and its 5-column Barn/Garage/House/Solar/Net value table.
-/// </summary>
-/// <param name="layout">Laid-out breakdown section geometry and bar widget.</param>
-/// <param name="values">Five centered DisplayValue widgets for Barn, Garage, House, Solar, and Net.</param>
-/// <param name="netValue">Signed net value in kW or kWh (positive when Solar exceeds Usage).</param>
-/// <param name="solarValue">Solar production magnitude in kW or kWh.</param>
-/// <param name="houseValue">House consumption magnitude in kW or kWh.</param>
-/// <param name="garageValue">Garage consumption magnitude in kW or kWh.</param>
-/// <param name="barnValue">Barn consumption magnitude in kW or kWh.</param>
-///
-void drawBreakdownDynamic(
-   const BreakdownLayout& layout,
-   std::array<DisplayValue, NUM_BREAKDOWN_COLS>* values,
-   float netValue,
-   float solarValue,
-   float houseValue,
-   float garageValue,
-   float barnValue,
-   std::array<DisplayValue, NUM_BREAKDOWN_COLS>* yesterdayValues = nullptr,
-   float netYesterdayValue = NAN,
-   float solarYesterdayValue = NAN,
-   float houseYesterdayValue = NAN,
-   float garageYesterdayValue = NAN,
-   float barnYesterdayValue = NAN)
-{
-   ASSERT(layout.bar != nullptr);
-   ASSERT(values != nullptr);
-
-   // Derive the marker and Net column from the exact segment values drawn on this frame
-   // so the white Net marker stays in lockstep with the stacked bars instead of lagging
-   // behind asynchronously published Power/Total updates.
-   float breakdownNet = (!std::isnan(solarValue) &&
-      !std::isnan(houseValue) &&
-      !std::isnan(garageValue) &&
-      !std::isnan(barnValue))
-      ? (solarValue - (houseValue + garageValue + barnValue))
-      : netValue;
-
-   layout.bar->setLeftSegments({
-      { houseValue, HOUSE_COLOR },
-      { garageValue, GARAGE_COLOR },
-      { barnValue, BARN_COLOR },
-   });
-   layout.bar->setRight(solarValue, SOLAR_COLOR);
-   // Positive net (Solar > Usage) places the marker right over Solar; negative net places it left over Usage.
-   layout.bar->set(breakdownNet);
-   layout.bar->draw(&sketch.arduino.display);
-
-   const std::array<float, BREAKDOWN_NET_COL> componentValues = {
-      toDisplayValue(barnValue),
-      toDisplayValue(garageValue),
-      toDisplayValue(houseValue),
-      toDisplayValue(solarValue),
-   };
-   for (uint8_t i = 0; i < BREAKDOWN_NET_COL; i++)
-   {
-      (*values)[i].draw(componentValues[i], BREAKDOWN_COMPONENT_COLORS[i]);
-   }
-
-   float displayNet = toDisplayValue(breakdownNet);
-   (*values)[BREAKDOWN_NET_COL].draw(displayNet, getNetValueColor(displayNet, displayUnit == DisplayUnit::COST));
-
-   if (layout.showTableYesterday && yesterdayValues != nullptr)
-   {
-      const std::array<float, BREAKDOWN_NET_COL> yestComponentValues = {
-         toDisplayValue(barnYesterdayValue),
-         toDisplayValue(garageYesterdayValue),
-         toDisplayValue(houseYesterdayValue),
-         toDisplayValue(solarYesterdayValue),
-      };
-      for (uint8_t i = 0; i < BREAKDOWN_NET_COL; i++)
-      {
-         std::string text = formatBracketedYesterday(yestComponentValues[i], false);
-         (*yesterdayValues)[i].draw(text, YESTERDAY_COLOR);
-      }
-
-      float breakdownYestNet = (!std::isnan(solarYesterdayValue) &&
-         !std::isnan(houseYesterdayValue) &&
-         !std::isnan(garageYesterdayValue) &&
-         !std::isnan(barnYesterdayValue))
-         ? (solarYesterdayValue - (houseYesterdayValue + garageYesterdayValue + barnYesterdayValue))
-         : netYesterdayValue;
-      float displayYestNet = toDisplayValue(breakdownYestNet);
-      std::string yestNetText = formatBracketedYesterday(displayYestNet, true);
-      (*yesterdayValues)[BREAKDOWN_NET_COL].draw(yestNetText, YESTERDAY_COLOR);
-   }
-}
-
-///
-/// <summary>
 /// Updates and renders a 6-row horizontal bar section (Solar, Total, House, Garage, and
 /// Barn component bars plus a center-zero Net bar) and its right-aligned numeric readouts
 /// (plus optional bracketed yesterday-at-current-time readouts for the Today section).
@@ -1381,17 +1211,6 @@ void drawNowDynamic()
          latestReadings.garageKw,
          latestReadings.barnKw);
    }
-   else if (topViewMode == TopViewMode::BREAKDOWN)
-   {
-      drawBreakdownDynamic(
-         nowBreakdown,
-         &nowBreakdownValues,
-         netPowerKw,
-         latestReadings.productionKw,
-         latestReadings.houseKw,
-         latestReadings.garageKw,
-         latestReadings.barnKw);
-   }
    else
    {
       float displayNet = computeDisplayNet(latestReadings.productionKw, latestReadings.consumptionKw, netPowerKw);
@@ -1407,39 +1226,9 @@ void drawNowDynamic()
 
 ///
 /// <summary>
-/// Draws the axis scale labels (max left, 0 center, max right) above a Breakdown section bar.
-/// </summary>
-/// <param name="layout">Laid-out breakdown section geometry.</param>
-/// <param name="maxLabel">Full-scale axis label text displayed at both left and right ends.</param>
-///
-void drawBreakdownAxisLabels(
-   const BreakdownLayout& layout,
-   const char* maxLabel)
-{
-   ASSERT(maxLabel != nullptr);
-
-   int16_t charWidth = sketch.arduino.charW(TABLE_TEXT_SIZE);
-   int16_t maxLabelWidth = static_cast<int16_t>(strlen(maxLabel)) * charWidth;
-   int16_t barCenterX = layout.barRect.x + layout.barRect.width / 2;
-
-   sketch.arduino.setTextSize(TABLE_TEXT_SIZE);
-
-   // Left max, centered 0, and right max scale labels above the horizontal bar
-   sketch.arduino.setCursor(layout.barRect.x, layout.axisLabelY);
-   sketch.arduino.print(maxLabel, Color::GRAY);
-
-   sketch.arduino.setCursor(barCenterX - charWidth / 2, layout.axisLabelY);
-   sketch.arduino.print("0", Color::GRAY);
-
-   sketch.arduino.setCursor(layout.barRect.x + layout.barRect.width - maxLabelWidth, layout.axisLabelY);
-   sketch.arduino.print(maxLabel, Color::GRAY);
-}
-
-///
-/// <summary>
 /// Updates the active full-scale energy bar maximum between DEFAULT_MAX_ENERGY_KWH (100 kWh)
 /// and MAX_ENERGY_KWH (200 kWh) once any Today bar value reaches 100 kWh, keeping all Today
-/// bar charts (MultiBar, Breakdown, and Details) and Breakdown axis labels synchronized.
+/// bar charts (MultiBar and Details) synchronized.
 /// </summary>
 /// <param name="extraMaxValue">Optional additional Today energy value (e.g. from Details rows) to include.</param>
 ///
@@ -1487,24 +1276,6 @@ void updateEnergyBarScale(float extraMaxValue = 0.0f)
       todayMultiBar.netBar->setRange(netRange);
    }
 
-   if (todayBreakdown.bar != nullptr)
-   {
-      todayBreakdown.bar->setRange(netRange);
-      if (!showingSettings && !showingExpandedToday && bottomViewMode == BottomViewMode::BREAKDOWN)
-      {
-         int16_t rowHeight = sketch.arduino.charH(TABLE_TEXT_SIZE);
-         sketch.arduino.display.fillRect(
-            todayBreakdown.barRect.x,
-            todayBreakdown.axisLabelY,
-            todayBreakdown.barRect.width,
-            rowHeight,
-            static_cast<uint16_t>(Color::BLACK));
-         const bool useCost = (displayUnit == DisplayUnit::COST);
-         std::string maxLabel = formatAxisMaxLabel(useCost ? (activeEnergyBarMax * ratePerKwh) : activeEnergyBarMax);
-         drawBreakdownAxisLabels(todayBreakdown, maxLabel.c_str());
-      }
-   }
-
    if (expandedMetric == ExpandedMetric::TODAY)
    {
       for (uint8_t i = 0; i < NUM_EXPANDED_BARS; i++)
@@ -1520,51 +1291,31 @@ void updateEnergyBarScale(float extraMaxValue = 0.0f)
 
 ///
 /// <summary>
-/// Updates and renders the dynamic widgets for the active bottom (kWh) section mode.
+/// Updates and renders the dynamic widgets for the bottom (kWh or $) section.
 /// </summary>
 ///
 void drawTodayDynamic()
 {
    updateEnergyBarScale();
 
-   if (bottomViewMode == BottomViewMode::BARS)
-   {
-      drawMultiBarDynamic(
-         todayMultiBar,
-         &todayBarValues,
-         &todayNetBarValue,
-         netEnergyKwh,
-         latestReadings.productionTodayKwh,
-         latestReadings.consumptionTodayKwh,
-         latestReadings.houseTodayKwh,
-         latestReadings.garageTodayKwh,
-         latestReadings.barnTodayKwh,
-         &todayBarYesterdayValues,
-         &todayNetBarYesterdayValue,
-         netYesterdayEnergyKwh,
-         latestReadings.productionYesterdayKwh,
-         latestReadings.consumptionYesterdayKwh,
-         latestReadings.houseYesterdayKwh,
-         latestReadings.garageYesterdayKwh,
-         latestReadings.barnYesterdayKwh);
-   }
-   else
-   {
-      drawBreakdownDynamic(
-         todayBreakdown,
-         &todayBreakdownValues,
-         netEnergyKwh,
-         latestReadings.productionTodayKwh,
-         latestReadings.houseTodayKwh,
-         latestReadings.garageTodayKwh,
-         latestReadings.barnTodayKwh,
-         &todayBreakdownYesterdayValues,
-         netYesterdayEnergyKwh,
-         latestReadings.productionYesterdayKwh,
-         latestReadings.houseYesterdayKwh,
-         latestReadings.garageYesterdayKwh,
-         latestReadings.barnYesterdayKwh);
-   }
+   drawMultiBarDynamic(
+      todayMultiBar,
+      &todayBarValues,
+      &todayNetBarValue,
+      netEnergyKwh,
+      latestReadings.productionTodayKwh,
+      latestReadings.consumptionTodayKwh,
+      latestReadings.houseTodayKwh,
+      latestReadings.garageTodayKwh,
+      latestReadings.barnTodayKwh,
+      &todayBarYesterdayValues,
+      &todayNetBarYesterdayValue,
+      netYesterdayEnergyKwh,
+      latestReadings.productionYesterdayKwh,
+      latestReadings.consumptionYesterdayKwh,
+      latestReadings.houseYesterdayKwh,
+      latestReadings.garageYesterdayKwh,
+      latestReadings.barnYesterdayKwh);
 }
 
 ///
@@ -1975,134 +1726,6 @@ void drawFields()
 
 ///
 /// <summary>
-/// Computes column center X coordinates and positions the 5 Breakdown DisplayValue widgets
-/// across sectionRect for their current format widths.
-/// </summary>
-/// <param name="layout">Target BreakdownLayout whose colCenterX array is updated.</param>
-/// <param name="sectionRect">Bounding rectangle of the section's content area.</param>
-/// <param name="values">Five centered DisplayValue widgets for Barn, Garage, House, Solar, and Net.</param>
-///
-void layoutBreakdownColumns(
-   BreakdownLayout* layout,
-   const Rect16& sectionRect,
-   std::array<DisplayValue, NUM_BREAKDOWN_COLS>* values,
-   std::array<DisplayValue, NUM_BREAKDOWN_COLS>* yesterdayValues = nullptr)
-{
-   ASSERT(layout != nullptr);
-   ASSERT(values != nullptr);
-
-   const bool hasYesterday = layout->showTableYesterday && yesterdayValues != nullptr;
-   std::array<int16_t, NUM_BREAKDOWN_COLS> colWidths = {};
-   int32_t totalColWidth = 0;
-   for (uint8_t i = 0; i < NUM_BREAKDOWN_COLS; i++)
-   {
-      colWidths[i] = hasYesterday
-         ? max((*values)[i].width(), (*yesterdayValues)[i].width())
-         : (*values)[i].width();
-      totalColWidth += colWidths[i];
-   }
-
-   int32_t totalGap = static_cast<int32_t>(sectionRect.width) - totalColWidth;
-   if (totalGap >= 0)
-   {
-      int32_t cursorX = sectionRect.x;
-      constexpr int32_t numGaps = static_cast<int32_t>(NUM_BREAKDOWN_COLS - 1);
-      for (uint8_t i = 0; i < NUM_BREAKDOWN_COLS; i++)
-      {
-         int16_t colWidth = colWidths[i];
-         layout->colCenterX[i] = static_cast<int16_t>(cursorX + colWidth / 2);
-         (*values)[i].setPosition(layout->colCenterX[i], layout->tableValueY);
-         if (hasYesterday)
-         {
-            (*yesterdayValues)[i].setPosition(layout->colCenterX[i], layout->tableYesterdayY);
-         }
-         if (i + 1 < NUM_BREAKDOWN_COLS)
-         {
-            int32_t gap = (totalGap * static_cast<int32_t>(i + 1)) / numGaps -
-                          (totalGap * static_cast<int32_t>(i)) / numGaps;
-            cursorX += colWidth + gap;
-         }
-      }
-   }
-   else
-   {
-      for (uint8_t i = 0; i < NUM_BREAKDOWN_COLS; i++)
-      {
-         int16_t slotLeft = sectionRect.x + (sectionRect.width * i) / NUM_BREAKDOWN_COLS;
-         int16_t slotRight = sectionRect.x + (sectionRect.width * (i + 1)) / NUM_BREAKDOWN_COLS;
-         layout->colCenterX[i] = (slotLeft + slotRight) / 2;
-         (*values)[i].setPosition(layout->colCenterX[i], layout->tableValueY);
-         if (hasYesterday)
-         {
-            (*yesterdayValues)[i].setPosition(layout->colCenterX[i], layout->tableYesterdayY);
-         }
-      }
-   }
-}
-
-///
-/// <summary>
-/// Computes the layout and constructs the center-zero stacked horizontal bar and 5-column
-/// value table for a Breakdown section.
-/// </summary>
-/// <param name="layout">Target BreakdownLayout structure to populate.</param>
-/// <param name="sectionRect">Bounding rectangle of the section's content area.</param>
-/// <param name="range">Symmetric value range mapped across each half of the horizontal bar.</param>
-/// <param name="values">Five centered DisplayValue widgets for Barn, Garage, House, Solar, and Net.</param>
-/// <param name="rowHeight">Character pixel height at TABLE_TEXT_SIZE.</param>
-/// <param name="itemGap">Vertical gap in pixels between the axis labels and the bar.</param>
-/// <param name="yesterdayValues">Optional five centered DisplayValue widgets for yesterday values below today's row.</param>
-///
-void initBreakdownLayout(
-   BreakdownLayout* layout,
-   const Rect16& sectionRect,
-   RangeF range,
-   std::array<DisplayValue, NUM_BREAKDOWN_COLS>* values,
-   int16_t rowHeight,
-   int16_t itemGap,
-   std::array<DisplayValue, NUM_BREAKDOWN_COLS>* yesterdayValues = nullptr)
-{
-   ASSERT(layout != nullptr);
-   ASSERT(values != nullptr);
-
-   layout->showTableHeaders = isLargeDisplay;
-   layout->showTableYesterday = isLargeDisplay && yesterdayValues != nullptr;
-   if (layout->showTableYesterday)
-   {
-      layout->tableYesterdayY = sectionRect.y + sectionRect.height - rowHeight;
-      layout->tableValueY = layout->tableYesterdayY - BREAKDOWN_HEADER_GAP_PX - rowHeight;
-   }
-   else
-   {
-      layout->tableValueY = sectionRect.y + sectionRect.height - rowHeight;
-      layout->tableYesterdayY = layout->tableValueY;
-   }
-   layout->tableHeaderY = layout->showTableHeaders
-      ? (layout->tableValueY - BREAKDOWN_HEADER_GAP_PX - rowHeight)
-      : layout->tableValueY;
-
-   int16_t tableTopY = layout->showTableHeaders ? layout->tableHeaderY : layout->tableValueY;
-   int16_t tableGap = isLargeDisplay ? BREAKDOWN_TABLE_GAP_LARGE_PX : BREAKDOWN_TABLE_GAP_SMALL_PX;
-   int16_t topAreaHeight = max<int16_t>(rowHeight + itemGap + 8, tableTopY - tableGap - sectionRect.y);
-   int16_t maxBarHeight = max<int16_t>(8, topAreaHeight - rowHeight - itemGap);
-   int16_t barHeight = isLargeDisplay ? min<int16_t>(maxBarHeight, BREAKDOWN_BAR_MAX_HEIGHT_PX) : maxBarHeight;
-   int16_t groupHeight = rowHeight + itemGap + barHeight;
-
-   layout->axisLabelY = sectionRect.y + max<int16_t>(0, (topAreaHeight - groupHeight) / 2);
-   int16_t barY = layout->axisLabelY + rowHeight + itemGap;
-   layout->barRect = Rect16(sectionRect.x, barY, sectionRect.width, barHeight);
-
-   layout->bar = new StackedCenterZeroHorizontalBar(
-      layout->barRect,
-      range,
-      NET_MARKER_COLOR,
-      BAR_TRACK_COLOR);
-
-   layoutBreakdownColumns(layout, sectionRect, values, yesterdayValues);
-}
-
-///
-/// <summary>
 /// Computes the layout and constructs the 6 horizontal bars (Solar, Total, House, Garage,
 /// Barn, and center-zero Net) for a MultiBar section.
 /// </summary>
@@ -2398,10 +2021,6 @@ void initLayout()
    nowSummaryRow.setBounds(chartX, nowRowY, chartWidth);
 
    RangeF powerRange(-MAX_POWER_KW, MAX_POWER_KW);
-   RangeF energyRange(-activeEnergyBarMax, activeEnergyBarMax);
-
-   initBreakdownLayout(&nowBreakdown, nowSectionRect, powerRange, &nowBreakdownValues, rowHeight, itemGap);
-   initBreakdownLayout(&todayBreakdown, todaySectionRect, energyRange, &todayBreakdownValues, rowHeight, itemGap, &todayBreakdownYesterdayValues);
 
    // Reserve enough right-side value width for both kW/kWh and $/hr/$ formats so bar edges
    // stay steady across unit mode switches, plus room for bracketed yesterday values next
@@ -2455,7 +2074,6 @@ void applyMainUnitFormats()
    const Format nowNetFormat = useCost ? Format("+$##.##/hr") : Format("+##.# kW");
    const Format todayFormat = useCost ? Format("$###.##") : Format("###.# kWh");
    const Format todayNetFormat = useCost ? Format("+$###.##") : Format("+###.# kWh");
-   const size_t yestCompChars = useCost ? YESTERDAY_COST_CHARS : YESTERDAY_KWH_CHARS;
    const size_t yestNetChars = useCost ? YESTERDAY_NET_COST_CHARS : YESTERDAY_NET_KWH_CHARS;
    const Format yestBarFormat(yestNetChars);
 
@@ -2485,16 +2103,6 @@ void applyMainUnitFormats()
    nowSolarField.setFormat(nowFormat);
    nowNetField.setFormat(nowNetFormat);
    nowSummaryRow.setBounds(todayChartRect.x, nowSummaryRowY, todayChartRect.width);
-
-   for (uint8_t i = 0; i < NUM_BREAKDOWN_COLS; i++)
-   {
-      bool isNet = (i == BREAKDOWN_NET_COL);
-      nowBreakdownValues[i].setFormat(isNet ? nowNetFormat : nowFormat);
-      todayBreakdownValues[i].setFormat(isNet ? todayNetFormat : todayFormat);
-      todayBreakdownYesterdayValues[i].setFormat(Format(isNet ? yestNetChars : yestCompChars));
-   }
-   layoutBreakdownColumns(&nowBreakdown, nowSectionRect, &nowBreakdownValues);
-   layoutBreakdownColumns(&todayBreakdown, todaySectionRect, &todayBreakdownValues, &todayBreakdownYesterdayValues);
 
    appliedMainUnit = displayUnit;
    mainFormatsApplied = true;
@@ -2758,7 +2366,7 @@ void resetTodayChartHistory(int32_t dayId)
 
 ///
 /// <summary>
-/// Loads the persisted Now/Today view modes, display units, and electricity rate from Preferences.
+/// Loads the persisted top view mode, expanded view settings, display units, and electricity rate from Preferences.
 /// </summary>
 ///
 void loadViewPreferences()
@@ -2766,7 +2374,6 @@ void loadViewPreferences()
    if (sketch.arduino.preferences.begin(PREFERENCES_NAMESPACE, true))
    {
       uint8_t savedTop = sketch.arduino.preferences.getUChar(NOW_VIEW_PREF_KEY, 0);
-      uint8_t savedBottom = sketch.arduino.preferences.getUChar(TODAY_VIEW_PREF_KEY, 0);
       bool savedExpanded = sketch.arduino.preferences.getBool(EXPANDED_VIEW_PREF_KEY, false);
       uint8_t savedExpMetric = sketch.arduino.preferences.getUChar(EXPANDED_METRIC_PREF_KEY, static_cast<uint8_t>(ExpandedMetric::TODAY));
       uint8_t savedUnit = sketch.arduino.preferences.getUChar(UNIT_PREF_KEY, static_cast<uint8_t>(DisplayUnit::KW));
@@ -2777,12 +2384,9 @@ void loadViewPreferences()
       float savedRate = sketch.arduino.preferences.getFloat(RATE_PREF_KEY, DEFAULT_RATE_PER_KWH);
       sketch.arduino.preferences.end();
 
-      topViewMode = (savedTop < NUM_TOP_VIEW_MODES)
-         ? static_cast<TopViewMode>(savedTop)
+      topViewMode = (savedTop == static_cast<uint8_t>(TopViewMode::TODAY_HISTORY))
+         ? TopViewMode::TODAY_HISTORY
          : TopViewMode::BARS;
-      bottomViewMode = (savedBottom == static_cast<uint8_t>(BottomViewMode::BREAKDOWN))
-         ? BottomViewMode::BREAKDOWN
-         : BottomViewMode::BARS;
       showingExpandedToday = savedExpanded;
       expandedMetric = (savedExpMetric == static_cast<uint8_t>(ExpandedMetric::NOW))
          ? ExpandedMetric::NOW
@@ -2801,14 +2405,13 @@ void loadViewPreferences()
 
 ///
 /// <summary>
-/// Persists the current top/bottom view modes, expanded view toggle and metric, display units, and electricity rate to Preferences.
+/// Persists the current top view mode, expanded view toggle and metric, display units, and electricity rate to Preferences.
 /// </summary>
 ///
 void saveViewPreferences()
 {
    sketch.arduino.preferences.begin(PREFERENCES_NAMESPACE, false);
    sketch.arduino.preferences.putUChar(NOW_VIEW_PREF_KEY, static_cast<uint8_t>(topViewMode));
-   sketch.arduino.preferences.putUChar(TODAY_VIEW_PREF_KEY, static_cast<uint8_t>(bottomViewMode));
    sketch.arduino.preferences.putBool(EXPANDED_VIEW_PREF_KEY, showingExpandedToday);
    sketch.arduino.preferences.putUChar(EXPANDED_METRIC_PREF_KEY, static_cast<uint8_t>(expandedMetric));
    sketch.arduino.preferences.putUChar(UNIT_PREF_KEY, static_cast<uint8_t>(displayUnit));
@@ -3015,67 +2618,6 @@ void sampleTodayChart()
    {
       saveTodayChartHistory();
    }
-}
-
-///
-/// <summary>
-/// Draws the axis scale labels (max left, 0 center, max right) and optional table column
-/// headers for a Breakdown section.
-/// </summary>
-/// <param name="layout">Laid-out breakdown section geometry.</param>
-/// <param name="maxLabel">Full-scale axis label text displayed at both left and right ends.</param>
-///
-void drawBreakdownLabels(
-   const BreakdownLayout& layout,
-   const char* maxLabel)
-{
-   ASSERT(maxLabel != nullptr);
-
-   drawBreakdownAxisLabels(layout, maxLabel);
-
-   int16_t charWidth = sketch.arduino.charW(TABLE_TEXT_SIZE);
-   if (layout.showTableHeaders)
-   {
-      for (uint8_t i = 0; i < NUM_BREAKDOWN_COLS; i++)
-      {
-         int16_t labelWidth = static_cast<int16_t>(strlen(BREAKDOWN_COL_LABELS[i])) * charWidth;
-         sketch.arduino.setCursor(layout.colCenterX[i] - labelWidth / 2, layout.tableHeaderY);
-         sketch.arduino.print(BREAKDOWN_COL_LABELS[i], Color::GRAY);
-      }
-   }
-}
-
-///
-/// <summary>
-/// Draws the static axis scale labels (max left, 0 center, max right) and optional table
-/// column headers for a Breakdown section, and resets its bar and value widgets.
-/// </summary>
-/// <param name="layout">Laid-out breakdown section geometry and bar widget.</param>
-/// <param name="values">Five centered DisplayValue widgets for Barn, Garage, House, Solar, and Net.</param>
-/// <param name="maxLabel">Full-scale axis label text displayed at both left and right ends.</param>
-///
-void renderBreakdownStatic(
-   const BreakdownLayout& layout,
-   std::array<DisplayValue, NUM_BREAKDOWN_COLS>* values,
-   const char* maxLabel,
-   std::array<DisplayValue, NUM_BREAKDOWN_COLS>* yesterdayValues = nullptr)
-{
-   ASSERT(layout.bar != nullptr);
-   ASSERT(values != nullptr);
-   ASSERT(maxLabel != nullptr);
-
-   drawBreakdownLabels(layout, maxLabel);
-
-   for (uint8_t i = 0; i < NUM_BREAKDOWN_COLS; i++)
-   {
-      (*values)[i].invalidate();
-      if (layout.showTableYesterday && yesterdayValues != nullptr)
-      {
-         (*yesterdayValues)[i].invalidate();
-      }
-   }
-
-   layout.bar->reset();
 }
 
 ///
@@ -3345,18 +2887,13 @@ void renderNowSection(bool clearArea)
       ROTATED_HEADING_ANGLE_DEG,
       sectionTextSize);
 
-   std::string maxLabel = formatAxisMaxLabel(useCost ? (MAX_POWER_KW * ratePerKwh) : MAX_POWER_KW);
-
    if (topViewMode == TopViewMode::BARS)
    {
       renderMultiBarStatic(nowMultiBar, &nowBarValues, &nowNetBarValue);
    }
-   else if (topViewMode == TopViewMode::BREAKDOWN)
-   {
-      renderBreakdownStatic(nowBreakdown, &nowBreakdownValues, maxLabel.c_str());
-   }
    else
    {
+      std::string maxLabel = formatAxisMaxLabel(useCost ? (MAX_POWER_KW * ratePerKwh) : MAX_POWER_KW);
       drawChartLabels(todayChartRect, maxLabel.c_str(), "0", maxLabel.c_str());
       todayChart->reset();
       todayChart->draw(&sketch.arduino.display);
@@ -3371,7 +2908,7 @@ void renderNowSection(bool clearArea)
 ///
 /// <summary>
 /// Draws the static and initial dynamic content of the bottom (kWh or $) section (including
-/// its rotated heading) for the current bottomViewMode.
+/// its rotated heading).
 /// </summary>
 /// <param name="clearArea">True to clear the bottom section and its rotated heading before drawing.</param>
 ///
@@ -3396,21 +2933,12 @@ void renderTodaySection(bool clearArea)
       ROTATED_HEADING_ANGLE_DEG,
       sectionTextSize);
 
-   if (bottomViewMode == BottomViewMode::BARS)
-   {
-      renderMultiBarStatic(
-         todayMultiBar,
-         &todayBarValues,
-         &todayNetBarValue,
-         &todayBarYesterdayValues,
-         &todayNetBarYesterdayValue);
-   }
-   else
-   {
-      updateEnergyBarScale();
-      std::string maxLabel = formatAxisMaxLabel(useCost ? (activeEnergyBarMax * ratePerKwh) : activeEnergyBarMax);
-      renderBreakdownStatic(todayBreakdown, &todayBreakdownValues, maxLabel.c_str(), &todayBreakdownYesterdayValues);
-   }
+   renderMultiBarStatic(
+      todayMultiBar,
+      &todayBarValues,
+      &todayNetBarValue,
+      &todayBarYesterdayValues,
+      &todayNetBarYesterdayValue);
 
    drawTodayDynamic();
 }
@@ -3572,46 +3100,6 @@ void clearMultiBarValueOverhang(
 
 ///
 /// <summary>
-/// Clears and redraws only the axis scale labels and table area of a Breakdown section when
-/// switching display units, leaving the stacked horizontal bar untouched.
-/// </summary>
-/// <param name="layout">Breakdown section layout.</param>
-/// <param name="sectionRect">Bounding rectangle of the section content area.</param>
-/// <param name="maxLabel">Full-scale axis label text displayed at both left and right ends.</param>
-/// <param name="rowHeight">Character height for TABLE_TEXT_SIZE.</param>
-///
-void refreshBreakdownText(
-   const BreakdownLayout& layout,
-   const Rect16& sectionRect,
-   const char* maxLabel,
-   int16_t rowHeight)
-{
-   ASSERT(maxLabel != nullptr);
-
-   sketch.arduino.display.fillRect(
-      layout.barRect.x,
-      layout.axisLabelY,
-      layout.barRect.width,
-      rowHeight,
-      static_cast<uint16_t>(Color::BLACK));
-
-   int16_t tableTopY = layout.showTableHeaders ? layout.tableHeaderY : layout.tableValueY;
-   int16_t tableHeight = (sectionRect.y + sectionRect.height) - tableTopY;
-   if (tableHeight > 0)
-   {
-      sketch.arduino.display.fillRect(
-         sectionRect.x,
-         tableTopY,
-         sectionRect.width,
-         tableHeight,
-         static_cast<uint16_t>(Color::BLACK));
-   }
-
-   drawBreakdownLabels(layout, maxLabel);
-}
-
-///
-/// <summary>
 /// Cycles the active display units (kWh -> $ -> % of Total in the expanded Details view,
 /// or kW/kWh <-> $/hr/$ in the dual-section view), saves the preference, updates all value
 /// formats, and refreshes only the changed headings, numeric readouts, and axis scale
@@ -3664,11 +3152,6 @@ void toggleDisplayUnit()
    {
       clearMultiBarValueOverhang(nowMultiBar, nowBarValues, nowNetBarValue, multiBarValuesLeftX, displayWidth, rowHeight);
    }
-   else if (topViewMode == TopViewMode::BREAKDOWN)
-   {
-      std::string maxLabel = formatAxisMaxLabel(useCost ? (MAX_POWER_KW * ratePerKwh) : MAX_POWER_KW);
-      refreshBreakdownText(nowBreakdown, nowSectionRect, maxLabel.c_str(), rowHeight);
-   }
    else
    {
       std::string maxLabel = formatAxisMaxLabel(useCost ? (MAX_POWER_KW * ratePerKwh) : MAX_POWER_KW);
@@ -3706,16 +3189,8 @@ void toggleDisplayUnit()
       ROTATED_HEADING_ANGLE_DEG,
       sectionTextSize);
 
-   // Bottom section numbers and scale labels (bars left untouched)
-   if (bottomViewMode == BottomViewMode::BARS)
-   {
-      clearMultiBarValueOverhang(todayMultiBar, todayBarValues, todayNetBarValue, todayMultiBarValuesLeftX, displayWidth, rowHeight);
-   }
-   else
-   {
-      std::string maxLabel = formatAxisMaxLabel(useCost ? (activeEnergyBarMax * ratePerKwh) : activeEnergyBarMax);
-      refreshBreakdownText(todayBreakdown, todaySectionRect, maxLabel.c_str(), rowHeight);
-   }
+   // Bottom section numbers (bars left untouched)
+   clearMultiBarValueOverhang(todayMultiBar, todayBarValues, todayNetBarValue, todayMultiBarValuesLeftX, displayWidth, rowHeight);
 
    drawTitleNet();
    drawTodayDynamic();
@@ -3934,24 +3409,18 @@ void handleTouch()
       }
       else
       {
-         topViewMode = static_cast<TopViewMode>((static_cast<uint8_t>(topViewMode) + 1) % NUM_TOP_VIEW_MODES);
+         topViewMode = (topViewMode == TopViewMode::BARS)
+            ? TopViewMode::TODAY_HISTORY
+            : TopViewMode::BARS;
          saveViewPreferences();
          renderNowSection(true);
       }
    }
    else if (todayTouchRect.contains(tap))
    {
-      if (bottomViewMode == BottomViewMode::BARS && tap.x >= todayMultiBarValuesLeftX)
+      if (tap.x >= todayMultiBarValuesLeftX)
       {
          toggleDisplayUnit();
-      }
-      else
-      {
-         bottomViewMode = (bottomViewMode == BottomViewMode::BARS)
-            ? BottomViewMode::BREAKDOWN
-            : BottomViewMode::BARS;
-         saveViewPreferences();
-         renderTodaySection(true);
       }
    }
 }
