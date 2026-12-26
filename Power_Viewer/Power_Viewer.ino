@@ -2,19 +2,20 @@
 // Power Viewer
 //
 // Subscribes to live solar production and home power consumption telemetry published by
-// the Power Hub (structured Bragg/Power topics for Solar, Total, House/Total,
-// Garage/Total, and Barn/Total across Power, DailyEnergy, and YesterdayEnergy quantities,
-// plus dynamically tracked Power and DailyEnergy circuit topics carrying the
-// "powerhub:shown" tag and circuit YesterdayEnergy topics while the Details view is active)
-// over a WebSocket connection and renders a dual-section live and daily view.
+// the Power Hub (structured Bragg/Power topics for Solar, Total, and HVAC across Power,
+// DailyEnergy, and YesterdayEnergy quantities, plus dynamically tracked Power and
+// DailyEnergy circuit topics carrying the "powerhub:shown" tag and circuit YesterdayEnergy
+// topics while the Details view is active) over a WebSocket connection and renders a
+// dual-section live and daily view.
 //
 // The screen is divided vertically into two independently tappable sections under the
 // "Power" title (tapping the heading toggles between this dual-section view and a
 // full-screen Details bar view showing Solar, Total, and HVAC pinned at the top followed
-// by a gap and a globally sorted list of House/Garage/Barn totals and individual
-// circuits formatted as "Item (Location)" (main name in white, parenthesized location
-// in gray) with bracketed yesterday-at-current-time readouts in Today mode;
-// tapping the Details bars/labels toggles between Today daily energy and live Now power; a left arrow in the Details heading
+// by a gap and a vertically scrollable, globally sorted list of all active individual
+// circuits formatted as "Item (Location)" (main name in white, parenthesized location in
+// gray) with bracketed yesterday-at-current-time readouts in Today mode; dragging
+// Today mode; dragging vertically scrolls the list while tapping the Details bars/labels
+// toggles between Today daily energy and live Now power; a left arrow in the Details heading
 // indicates the way back, and both headers right-align the active net value (colored
 // green for net production or orange for net usage, alongside yesterday's net value in
 // gray when showing Today); the upper-right Settings gear icon on touch displays
@@ -22,17 +23,17 @@
 // switches units, cycling kWh -> $ -> % of Total or kW -> $/hr -> % of Total in Details),
 // with the selected mode, units, and rate persisted in Preferences:
 // - Top (kW or $/hr, tap to toggle between 2 views):
-//   1. Now Bars: Five 0-20 kW horizontal bars showing live power for Solar, Total,
-//      House, Garage, and Barn, followed by a center-zero (-20 to +20 kW) horizontal Net
-//      bar (orange left, green right, white zero line) with right-aligned readouts.
+//   1. Now Bars: Three 0-20 kW horizontal bars showing live power for Solar, Total, and
+//      HVAC, followed by a center-zero (-20 to +20 kW) horizontal Net bar (orange left,
+//      green right, white zero line) with right-aligned readouts.
 //   2. Today History: A 24-hour center-zero chart anchored at local midnight showing
 //      per-column average power (Solar green on top, Consumption blue on bottom, 20 kW full
 //      scale), followed by live Usage, Solar, and Net totals.
 // - Bottom (kWh or $):
-//   Today Bars: Five 0-100/200 kWh horizontal bars showing daily energy for Solar, Total,
-//   House, Garage, and Barn, followed by a center-zero (-100/200 to +100/200 kWh)
-//   horizontal Net bar (orange left, green right, white zero line) with right-aligned
-//   today and bracketed yesterday-at-current-time readouts.
+//   Today Bars: Three 0-100/200 kWh horizontal bars showing daily energy for Solar, Total,
+//   and HVAC, followed by a center-zero (-100/200 to +100/200 kWh) horizontal Net bar
+//   (orange left, green right, white zero line) with right-aligned today and bracketed
+//   yesterday-at-current-time readouts.
 //
 // The layout adapts at runtime to the display's dimensions, supporting both large
 // displays (e.g. the 480x320 Hosyond ESP32-S3 Viewer board) and compact displays
@@ -73,7 +74,7 @@
 #include "WiFiSettings.h"
 #include "ViewerSketch.h"
 
-const auto VERSION = MakeVersion("1.12");
+const auto VERSION = MakeVersion("1.13");
 constexpr auto SKETCH_NAME = "Power_Viewer";
 constexpr auto PREFERENCES_NAMESPACE = SKETCH_NAME;
 
@@ -101,7 +102,8 @@ constexpr auto EXPANDED_UNIT_PREF_KEY = "expUnit";
 constexpr auto RATE_PREF_KEY = "rate";
 constexpr uint16_t EMPTY_HUNDREDTHS_KW = 0xFFFF;
 constexpr uint16_t MAX_TODAY_CHART_COLS = 480;
-constexpr uint8_t NUM_MULTI_BARS = 5;
+constexpr uint8_t NUM_MULTI_BARS = 3;
+constexpr uint8_t MULTI_BAR_HVAC_ROW = 2;
 constexpr uint8_t NUM_EXPANDED_FIXED_ROWS = 3;
 constexpr uint8_t NUM_EXPANDED_DYNAMIC_ROWS = 11;
 constexpr uint8_t NUM_EXPANDED_BARS = NUM_EXPANDED_FIXED_ROWS + NUM_EXPANDED_DYNAMIC_ROWS;
@@ -147,11 +149,15 @@ constexpr size_t YESTERDAY_NET_COST_CHARS = 10;    // "[+$###.##]"
 constexpr size_t YESTERDAY_PERCENT_CHARS = 8;      // "[###.#%]"
 constexpr size_t TODAY_YESTERDAY_GAP_CHARS = 1;
 constexpr int16_t MULTI_BAR_MIN_YESTERDAY_BAR_WIDTH_PX = 40;
-constexpr uint8_t MULTI_BAR_LABEL_CHARS = 6;
+constexpr uint8_t MULTI_BAR_LABEL_CHARS = 5;
 constexpr uint8_t EXPANDED_LABEL_CHARS_LARGE = 24;
 constexpr uint8_t EXPANDED_LABEL_CHARS_SMALL = 8;
 constexpr int16_t EXPANDED_LABEL_GAP_PX = 10;
 constexpr int16_t EXPANDED_GROUP_GAP_LARGE_PX = 8;
+constexpr int16_t EXPANDED_SCROLLBAR_WIDTH_PX = 3;
+constexpr int16_t EXPANDED_SCROLLBAR_GAP_PX = 3;
+constexpr int16_t EXPANDED_SCROLLBAR_MIN_THUMB_PX = 16;
+constexpr int16_t EXPANDED_DRAG_THRESHOLD_PX = 10;
 constexpr float EXPANDED_SUB_HEIGHT_RATIO = 0.8f;
 constexpr uint8_t CHART_LABEL_CHARS = 3;
 constexpr float ROTATED_HEADING_ANGLE_DEG = 270.0f;
@@ -174,13 +180,13 @@ constexpr Color DELTA_NEGATIVE_COLOR = Color::DODGERBLUE;
 constexpr Color NET_POSITIVE_COLOR = Color::LIME;
 constexpr Color NET_NEGATIVE_COLOR = Color::ORANGE;
 constexpr Color SOLAR_COLOR = Color::LIME;
-constexpr Color TOTAL_COLOR = Color::ORANGE;
-constexpr Color HOUSE_COLOR = Color::ROYALBLUE;
-constexpr Color GARAGE_COLOR = Color::DEEPSKYBLUE;
-constexpr Color BARN_COLOR = Color::LIGHTSKYBLUE;
-constexpr Color EXPANDED_GROUP_COLOR = HOUSE_COLOR;
-constexpr Color HVAC_COLOR = EXPANDED_GROUP_COLOR;
+constexpr Color TOTAL_COLOR = Color::ROYALBLUE;
+constexpr Color HVAC_HOUSE_COLOR = Color::ROYALBLUE;
+constexpr Color HVAC_GARAGE_COLOR = Color::DEEPSKYBLUE;
+constexpr Color HVAC_BARN_COLOR = Color::LIGHTBLUE;
+constexpr Color HVAC_COLOR = HVAC_HOUSE_COLOR;
 constexpr Color EXPANDED_SUB_COLOR = Color::LIGHTSKYBLUE;
+constexpr Color BLUE_TEXT_COLOR = Color::LIGHTSKYBLUE;
 constexpr Color YESTERDAY_COLOR = Color::GRAY;
 
 // ----------- Sketch & State
@@ -245,8 +251,8 @@ enum class ExpandedMetric : uint8_t
 
 ///
 /// <summary>
-/// Holds the latest solar production, whole-home consumption, and per-building (House,
-/// Garage, and Barn) power and daily energy readings received from telemetry.
+/// Holds the latest solar production, whole-home consumption, and HVAC power and daily
+/// energy readings received from telemetry.
 /// </summary>
 ///
 struct SolarReadings
@@ -260,15 +266,12 @@ struct SolarReadings
    float hvacKw = NAN;
    float hvacTodayKwh = NAN;
    float hvacYesterdayKwh = NAN;
-   float houseKw = NAN;
-   float houseTodayKwh = NAN;
-   float houseYesterdayKwh = NAN;
-   float garageKw = NAN;
-   float garageTodayKwh = NAN;
-   float garageYesterdayKwh = NAN;
-   float barnKw = NAN;
-   float barnTodayKwh = NAN;
-   float barnYesterdayKwh = NAN;
+   float houseHvacKw = NAN;
+   float houseHvacTodayKwh = NAN;
+   float garageHvacKw = NAN;
+   float garageHvacTodayKwh = NAN;
+   float barnHvacKw = NAN;
+   float barnHvacTodayKwh = NAN;
 
    ///
    /// <summary>
@@ -287,15 +290,12 @@ struct SolarReadings
          !std::isnan(hvacKw) ||
          !std::isnan(hvacTodayKwh) ||
          !std::isnan(hvacYesterdayKwh) ||
-         !std::isnan(houseKw) ||
-         !std::isnan(houseTodayKwh) ||
-         !std::isnan(houseYesterdayKwh) ||
-         !std::isnan(garageKw) ||
-         !std::isnan(garageTodayKwh) ||
-         !std::isnan(garageYesterdayKwh) ||
-         !std::isnan(barnKw) ||
-         !std::isnan(barnTodayKwh) ||
-         !std::isnan(barnYesterdayKwh);
+         !std::isnan(houseHvacKw) ||
+         !std::isnan(houseHvacTodayKwh) ||
+         !std::isnan(garageHvacKw) ||
+         !std::isnan(garageHvacTodayKwh) ||
+         !std::isnan(barnHvacKw) ||
+         !std::isnan(barnHvacTodayKwh);
    }
 };
 
@@ -488,14 +488,10 @@ std::array<DisplayValue, NUM_MULTI_BARS> nowBarValues = {
    DisplayValue(&sketch.arduino, Format("##.# kW"), TABLE_TEXT_SIZE, DisplayValue::Alignment::RIGHT),
    DisplayValue(&sketch.arduino, Format("##.# kW"), TABLE_TEXT_SIZE, DisplayValue::Alignment::RIGHT),
    DisplayValue(&sketch.arduino, Format("##.# kW"), TABLE_TEXT_SIZE, DisplayValue::Alignment::RIGHT),
-   DisplayValue(&sketch.arduino, Format("##.# kW"), TABLE_TEXT_SIZE, DisplayValue::Alignment::RIGHT),
-   DisplayValue(&sketch.arduino, Format("##.# kW"), TABLE_TEXT_SIZE, DisplayValue::Alignment::RIGHT),
 };
 DisplayValue nowNetBarValue(&sketch.arduino, Format("+##.# kW"), TABLE_TEXT_SIZE, DisplayValue::Alignment::RIGHT);
 
 std::array<DisplayValue, NUM_MULTI_BARS> todayBarValues = {
-   DisplayValue(&sketch.arduino, Format("###.# kWh"), TABLE_TEXT_SIZE, DisplayValue::Alignment::RIGHT),
-   DisplayValue(&sketch.arduino, Format("###.# kWh"), TABLE_TEXT_SIZE, DisplayValue::Alignment::RIGHT),
    DisplayValue(&sketch.arduino, Format("###.# kWh"), TABLE_TEXT_SIZE, DisplayValue::Alignment::RIGHT),
    DisplayValue(&sketch.arduino, Format("###.# kWh"), TABLE_TEXT_SIZE, DisplayValue::Alignment::RIGHT),
    DisplayValue(&sketch.arduino, Format("###.# kWh"), TABLE_TEXT_SIZE, DisplayValue::Alignment::RIGHT),
@@ -506,13 +502,12 @@ std::array<DisplayValue, NUM_MULTI_BARS> todayBarYesterdayValues = {
    DisplayValue(&sketch.arduino, Format(YESTERDAY_NET_KWH_CHARS), TABLE_TEXT_SIZE, DisplayValue::Alignment::RIGHT),
    DisplayValue(&sketch.arduino, Format(YESTERDAY_NET_KWH_CHARS), TABLE_TEXT_SIZE, DisplayValue::Alignment::RIGHT),
    DisplayValue(&sketch.arduino, Format(YESTERDAY_NET_KWH_CHARS), TABLE_TEXT_SIZE, DisplayValue::Alignment::RIGHT),
-   DisplayValue(&sketch.arduino, Format(YESTERDAY_NET_KWH_CHARS), TABLE_TEXT_SIZE, DisplayValue::Alignment::RIGHT),
-   DisplayValue(&sketch.arduino, Format(YESTERDAY_NET_KWH_CHARS), TABLE_TEXT_SIZE, DisplayValue::Alignment::RIGHT),
 };
 DisplayValue todayNetBarYesterdayValue(&sketch.arduino, Format(YESTERDAY_NET_KWH_CHARS), TABLE_TEXT_SIZE, DisplayValue::Alignment::RIGHT);
 
-constexpr std::array<const char*, NUM_MULTI_BARS> MULTI_BAR_LABELS = { "Solar", "Total", "House", "Garage", "Barn" };
-constexpr std::array<Color, NUM_MULTI_BARS> MULTI_BAR_COLORS = { SOLAR_COLOR, TOTAL_COLOR, HOUSE_COLOR, GARAGE_COLOR, BARN_COLOR };
+constexpr std::array<const char*, NUM_MULTI_BARS> MULTI_BAR_LABELS = { "Solar", "Total", "HVAC" };
+constexpr std::array<Color, NUM_MULTI_BARS> MULTI_BAR_COLORS = { SOLAR_COLOR, DELTA_NEGATIVE_COLOR, HVAC_COLOR };
+constexpr std::array<Color, NUM_MULTI_BARS> MULTI_BAR_TEXT_COLORS = { SOLAR_COLOR, BLUE_TEXT_COLOR, BLUE_TEXT_COLOR };
 
 std::array<DisplayValue, NUM_EXPANDED_BARS> expandedBarValues = {
    DisplayValue(&sketch.arduino, Format("###.# kWh"), TABLE_TEXT_SIZE, DisplayValue::Alignment::RIGHT),
@@ -555,14 +550,14 @@ FieldRow nowSummaryRow(&nowUsageField, &nowSolarField, &nowNetField, Color::GRAY
 
 ///
 /// <summary>
-/// Holds the laid-out bar widgets and row Y coordinates for a 6-row horizontal bar
-/// section (five component bars for Solar, Total, House, Garage, and Barn plus a
-/// center-zero Net bar).
+/// Holds the laid-out bar widgets and row Y coordinates for a 4-row horizontal bar
+/// section (three component bars for Solar, Total, and HVAC plus a center-zero Net bar).
 /// </summary>
 ///
 struct MultiBarLayout
 {
-   std::array<HorizontalBar*, NUM_MULTI_BARS> bars = {};
+   std::array<Bar*, NUM_MULTI_BARS> bars = {};
+   StackedHorizontalBar* hvacBar = nullptr;
    std::array<int16_t, NUM_MULTI_BARS> barTextY = {};
    CenterZeroHorizontalBar* netBar = nullptr;
    int16_t netBarTextY = 0;
@@ -580,7 +575,6 @@ struct ExpandedBarLayout
    std::array<HorizontalBar*, NUM_EXPANDED_BARS> bars = {};
    std::array<int16_t, NUM_EXPANDED_BARS> barBandY = {};
    std::array<int16_t, NUM_EXPANDED_BARS> barTextY = {};
-   std::array<bool, NUM_EXPANDED_BARS> rowIsHeading = {};
    std::array<std::string, NUM_EXPANDED_BARS> drawnLabels = {};
    int16_t labelLeftX = 0;
    int16_t labelWidth = 0;
@@ -592,13 +586,35 @@ struct ExpandedBarLayout
    int16_t mainBandHeight = 0;
    int16_t mainBarHeight = 0;
    int16_t subBandHeight = 0;
-   int16_t headingBarHeight = 0;
    int16_t subBarHeight = 0;
    int16_t valuesLeftX = 0;
    int16_t todayValuesLeftX = 0;
    int16_t nowValuesLeftX = 0;
+   int16_t contentRightX = 0;
+   int16_t rowStepPx = 0;
+   int16_t scrollbarX = 0;
+   int16_t scrollbarTopY = 0;
+   int16_t scrollbarHeight = 0;
+   size_t lastScrollTotal = SIZE_MAX;
+   size_t lastScrollOffset = SIZE_MAX;
    int16_t groupDividerY = -1;
    bool showYesterday = false;
+};
+
+///
+/// <summary>
+/// Tracks touch-down and vertical drag scrolling state for the full-screen Details view
+/// so vertical drags scroll the circuit list while short taps toggle Today/Now or units.
+/// </summary>
+///
+struct ExpandedTouchState
+{
+   bool active = false;
+   bool dragging = false;
+   bool tapEligible = false;
+   bool wasTouching = false;
+   Point16 startPoint;
+   int16_t anchorY = 0;
 };
 
 ///
@@ -616,6 +632,9 @@ struct TodayChartSample
 MultiBarLayout nowMultiBar;
 MultiBarLayout todayMultiBar;
 ExpandedBarLayout expandedBarLayout;
+size_t expandedScrollOffset = 0;
+size_t expandedMaxScrollOffset = 0;
+ExpandedTouchState expandedTouch;
 MovingBarChart* todayChart = nullptr;
 std::array<TodayChartSample, MAX_TODAY_CHART_COLS> todayChartSamples;
 
@@ -1109,19 +1128,20 @@ std::string formatRateValue(float rate)
 
 ///
 /// <summary>
-/// Updates and renders a 6-row horizontal bar section (Solar, Total, House, Garage, and
-/// Barn component bars plus a center-zero Net bar) and its right-aligned numeric readouts
-/// (plus optional bracketed yesterday-at-current-time readouts for the Today section).
+/// Updates and renders a 4-row horizontal bar section (Solar, Total, and HVAC component
+/// bars plus a center-zero Net bar) and its right-aligned numeric readouts (plus optional
+/// bracketed yesterday-at-current-time readouts for the Today section).
 /// </summary>
 /// <param name="layout">Laid-out multi-bar widgets and row coordinates.</param>
-/// <param name="values">Five right-aligned DisplayValue widgets for Solar, Total, House, Garage, and Barn.</param>
+/// <param name="values">Three right-aligned DisplayValue widgets for Solar, Total, and HVAC.</param>
 /// <param name="netValueWidget">Right-aligned DisplayValue widget for the signed Net readout.</param>
 /// <param name="netValue">Signed net value in kW or kWh (positive when Solar exceeds Usage).</param>
 /// <param name="solarValue">Solar production magnitude in kW or kWh.</param>
 /// <param name="totalValue">Total consumption magnitude in kW or kWh.</param>
-/// <param name="houseValue">House consumption magnitude in kW or kWh.</param>
-/// <param name="garageValue">Garage consumption magnitude in kW or kWh.</param>
-/// <param name="barnValue">Barn consumption magnitude in kW or kWh.</param>
+/// <param name="hvacValue">Combined HVAC consumption magnitude in kW or kWh.</param>
+/// <param name="houseHvacValue">House HVAC consumption magnitude in kW or kWh.</param>
+/// <param name="garageHvacValue">Garage HVAC consumption magnitude in kW or kWh.</param>
+/// <param name="barnHvacValue">Barn HVAC consumption magnitude in kW or kWh.</param>
 ///
 void drawMultiBarDynamic(
    const MultiBarLayout& layout,
@@ -1130,35 +1150,31 @@ void drawMultiBarDynamic(
    float netValue,
    float solarValue,
    float totalValue,
-   float houseValue,
-   float garageValue,
-   float barnValue,
+   float hvacValue,
+   float houseHvacValue,
+   float garageHvacValue,
+   float barnHvacValue,
    std::array<DisplayValue, NUM_MULTI_BARS>* yesterdayValues = nullptr,
    DisplayValue* netYesterdayWidget = nullptr,
    float netYesterdayValue = NAN,
    float solarYesterdayValue = NAN,
    float totalYesterdayValue = NAN,
-   float houseYesterdayValue = NAN,
-   float garageYesterdayValue = NAN,
-   float barnYesterdayValue = NAN)
+   float hvacYesterdayValue = NAN)
 {
    ASSERT(values != nullptr);
    ASSERT(netValueWidget != nullptr);
    ASSERT(layout.netBar != nullptr);
+   ASSERT(layout.hvacBar != nullptr);
 
    const std::array<float, NUM_MULTI_BARS> barValues = {
       solarValue,
       totalValue,
-      houseValue,
-      garageValue,
-      barnValue,
+      hvacValue,
    };
    const std::array<float, NUM_MULTI_BARS> yestBarValues = {
       solarYesterdayValue,
       totalYesterdayValue,
-      houseYesterdayValue,
-      garageYesterdayValue,
-      barnYesterdayValue,
+      hvacYesterdayValue,
    };
    const bool drawYesterday = layout.showYesterday && yesterdayValues != nullptr && netYesterdayWidget != nullptr;
 
@@ -1167,9 +1183,31 @@ void drawMultiBarDynamic(
       ASSERT(layout.bars[i] != nullptr);
 
       float v = barValues[i];
-      layout.bars[i]->set(std::isnan(v) ? 0.0f : v);
-      layout.bars[i]->draw(&sketch.arduino.display);
-      (*values)[i].draw(toDisplayValue(v), MULTI_BAR_COLORS[i]);
+      if (i == MULTI_BAR_HVAC_ROW)
+      {
+         bool hasBuildingBreakdown = !std::isnan(houseHvacValue) || !std::isnan(garageHvacValue) || !std::isnan(barnHvacValue);
+         if (hasBuildingBreakdown)
+         {
+            layout.hvacBar->setSegments({
+               { std::isnan(houseHvacValue) ? 0.0f : houseHvacValue, HVAC_HOUSE_COLOR },
+               { std::isnan(garageHvacValue) ? 0.0f : garageHvacValue, HVAC_GARAGE_COLOR },
+               { std::isnan(barnHvacValue) ? 0.0f : barnHvacValue, HVAC_BARN_COLOR },
+            });
+         }
+         else
+         {
+            layout.hvacBar->setSegments({
+               { std::isnan(v) ? 0.0f : v, HVAC_HOUSE_COLOR },
+            });
+         }
+         layout.hvacBar->draw(&sketch.arduino.display);
+      }
+      else
+      {
+         layout.bars[i]->set(std::isnan(v) ? 0.0f : v);
+         layout.bars[i]->draw(&sketch.arduino.display);
+      }
+      (*values)[i].draw(toDisplayValue(v), MULTI_BAR_TEXT_COLORS[i]);
       if (drawYesterday)
       {
          std::string yestText = formatBracketedYesterday(toDisplayValue(yestBarValues[i]), false);
@@ -1205,16 +1243,17 @@ void drawNowDynamic()
          netPowerKw,
          latestReadings.productionKw,
          latestReadings.consumptionKw,
-         latestReadings.houseKw,
-         latestReadings.garageKw,
-         latestReadings.barnKw);
+         latestReadings.hvacKw,
+         latestReadings.houseHvacKw,
+         latestReadings.garageHvacKw,
+         latestReadings.barnHvacKw);
    }
    else
    {
       float displayNet = computeDisplayNet(latestReadings.productionKw, latestReadings.consumptionKw, netPowerKw);
       nowSummaryRow.draw(
          toDisplayValue(latestReadings.consumptionKw),
-         DELTA_NEGATIVE_COLOR,
+         BLUE_TEXT_COLOR,
          toDisplayValue(latestReadings.productionKw),
          DELTA_POSITIVE_COLOR,
          displayNet,
@@ -1232,13 +1271,10 @@ void drawNowDynamic()
 ///
 void updateEnergyBarScale(float extraMaxValue = 0.0f)
 {
-   const std::array<float, 8> candidates = {
+   const std::array<float, 5> candidates = {
       latestReadings.productionTodayKwh,
       latestReadings.consumptionTodayKwh,
       latestReadings.hvacTodayKwh,
-      latestReadings.houseTodayKwh,
-      latestReadings.garageTodayKwh,
-      latestReadings.barnTodayKwh,
       std::fabs(netEnergyKwh),
       extraMaxValue,
    };
@@ -1303,17 +1339,16 @@ void drawTodayDynamic()
       netEnergyKwh,
       latestReadings.productionTodayKwh,
       latestReadings.consumptionTodayKwh,
-      latestReadings.houseTodayKwh,
-      latestReadings.garageTodayKwh,
-      latestReadings.barnTodayKwh,
+      latestReadings.hvacTodayKwh,
+      latestReadings.houseHvacTodayKwh,
+      latestReadings.garageHvacTodayKwh,
+      latestReadings.barnHvacTodayKwh,
       &todayBarYesterdayValues,
       &todayNetBarYesterdayValue,
       netYesterdayEnergyKwh,
       latestReadings.productionYesterdayKwh,
       latestReadings.consumptionYesterdayKwh,
-      latestReadings.houseYesterdayKwh,
-      latestReadings.garageYesterdayKwh,
-      latestReadings.barnYesterdayKwh);
+      latestReadings.hvacYesterdayKwh);
 }
 
 ///
@@ -1366,9 +1401,10 @@ std::string truncateExpandedLabel(const std::string& label, uint8_t maxChars)
 
 ///
 /// <summary>
-/// Updates the label text for a single dynamic row in the expanded Details bar chart if
-/// it changed since the last draw. The main label renders in white, and any parenthesized
-/// location suffix (e.g. " (Garage)") renders in gray. All labels align flush-left.
+/// Updates the label text for a single dynamic circuit row in the expanded Details bar
+/// chart if it changed since the last draw. The main item name renders in white and any
+/// parenthesized location suffix (e.g. " (Garage)") renders in gray. All labels align
+/// flush-left.
 /// </summary>
 /// <param name="rowIndex">Expanded bar row index (dynamic rows 3..13).</param>
 /// <param name="label">Display label text, or empty if the row is unused.</param>
@@ -1413,6 +1449,68 @@ void updateExpandedRowLabel(uint8_t rowIndex, const std::string& label)
 
 ///
 /// <summary>
+/// Draws or clears the right-edge vertical scrollbar for the expanded Details dynamic list
+/// whenever the total item count or current scroll offset changes.
+/// </summary>
+/// <param name="totalItems">Total number of scrollable dynamic items.</param>
+/// <param name="scrollOffset">Zero-based index of the first visible dynamic item.</param>
+///
+void drawExpandedScrollbar(size_t totalItems, size_t scrollOffset)
+{
+   if (expandedBarLayout.scrollbarHeight <= 0)
+   {
+      return;
+   }
+
+   if (expandedBarLayout.lastScrollTotal == totalItems &&
+       expandedBarLayout.lastScrollOffset == scrollOffset)
+   {
+      return;
+   }
+
+   expandedBarLayout.lastScrollTotal = totalItems;
+   expandedBarLayout.lastScrollOffset = scrollOffset;
+
+   if (totalItems <= NUM_EXPANDED_DYNAMIC_ROWS)
+   {
+      sketch.arduino.display.fillRect(
+         expandedBarLayout.scrollbarX,
+         expandedBarLayout.scrollbarTopY,
+         EXPANDED_SCROLLBAR_WIDTH_PX,
+         expandedBarLayout.scrollbarHeight,
+         static_cast<uint16_t>(Color::BLACK));
+      return;
+   }
+
+   sketch.arduino.display.fillRect(
+      expandedBarLayout.scrollbarX,
+      expandedBarLayout.scrollbarTopY,
+      EXPANDED_SCROLLBAR_WIDTH_PX,
+      expandedBarLayout.scrollbarHeight,
+      static_cast<uint16_t>(BAR_TRACK_COLOR));
+
+   int16_t trackHeight = expandedBarLayout.scrollbarHeight;
+   int16_t thumbHeight = max<int16_t>(
+      EXPANDED_SCROLLBAR_MIN_THUMB_PX,
+      static_cast<int16_t>((static_cast<int32_t>(trackHeight) * NUM_EXPANDED_DYNAMIC_ROWS) / static_cast<int32_t>(totalItems)));
+   thumbHeight = min(thumbHeight, trackHeight);
+
+   size_t maxOffset = totalItems - NUM_EXPANDED_DYNAMIC_ROWS;
+   int16_t travel = trackHeight - thumbHeight;
+   int16_t thumbOffset = (maxOffset > 0)
+      ? static_cast<int16_t>((static_cast<int32_t>(travel) * static_cast<int32_t>(scrollOffset)) / static_cast<int32_t>(maxOffset))
+      : 0;
+
+   sketch.arduino.display.fillRect(
+      expandedBarLayout.scrollbarX,
+      expandedBarLayout.scrollbarTopY + thumbOffset,
+      EXPANDED_SCROLLBAR_WIDTH_PX,
+      thumbHeight,
+      static_cast<uint16_t>(Color::GRAY));
+}
+
+///
+/// <summary>
 /// Looks up yesterday's energy reading (in kWh) for a dynamically tracked circuit by
 /// case-insensitive location and item match, or returns NAN if none has been received.
 /// </summary>
@@ -1437,10 +1535,10 @@ float findYesterdayCircuitKwh(const std::string& location, const std::string& it
 ///
 /// <summary>
 /// Updates and renders all 14 rows of the full-screen Details bar chart: Solar, Total,
-/// and HVAC pinned at the top, followed by a globally sorted list combining the main
-/// area totals (House, Garage, Barn) and individual circuits formatted as
-/// "Item (Location)" (main name in white, parenthesized location in gray) for either
-/// Today (DailyEnergy, with bracketed yesterday-at-current-time values) or live Now (Power).
+/// and HVAC pinned at the top, followed by a scrollable, globally sorted list of all
+/// active individual circuits formatted as "Item (Location)" (main name in white,
+/// parenthesized location in gray) for either Today (DailyEnergy, with bracketed
+/// yesterday-at-current-time values) or live Now (Power).
 /// </summary>
 ///
 void drawExpandedTodayDynamic()
@@ -1451,7 +1549,6 @@ void drawExpandedTodayDynamic()
       float value = NAN;
       float yesterdayKwh = NAN;
       Color color = EXPANDED_SUB_COLOR;
-      bool isHeading = false;
    };
 
    const bool isNow = (expandedMetric == ExpandedMetric::NOW);
@@ -1459,10 +1556,7 @@ void drawExpandedTodayDynamic()
    const std::map<std::string, TrackedCircuit>& activeCircuits = isNow ? powerCircuits : dailyCircuits;
 
    std::vector<ExpandedRowEntry> candidates;
-   candidates.reserve(3 + activeCircuits.size());
-   candidates.push_back({ HOUSE_LOCATION, isNow ? latestReadings.houseKw : latestReadings.houseTodayKwh, latestReadings.houseYesterdayKwh, EXPANDED_GROUP_COLOR, true });
-   candidates.push_back({ GARAGE_LOCATION, isNow ? latestReadings.garageKw : latestReadings.garageTodayKwh, latestReadings.garageYesterdayKwh, EXPANDED_GROUP_COLOR, true });
-   candidates.push_back({ BARN_LOCATION, isNow ? latestReadings.barnKw : latestReadings.barnTodayKwh, latestReadings.barnYesterdayKwh, EXPANDED_GROUP_COLOR, true });
+   candidates.reserve(activeCircuits.size());
 
    for (const auto& kv : activeCircuits)
    {
@@ -1476,7 +1570,7 @@ void drawExpandedTodayDynamic()
          ? circuit.item
          : (circuit.item + " (" + circuit.location + ")");
       float yestKwh = drawYesterday ? findYesterdayCircuitKwh(circuit.location, circuit.item) : NAN;
-      candidates.push_back({ label, circuit.value, yestKwh, EXPANDED_SUB_COLOR, false });
+      candidates.push_back({ label, circuit.value, yestKwh, EXPANDED_SUB_COLOR });
    }
 
    std::sort(
@@ -1502,38 +1596,51 @@ void drawExpandedTodayDynamic()
       SOLAR_ITEM,
       isNow ? latestReadings.productionKw : latestReadings.productionTodayKwh,
       latestReadings.productionYesterdayKwh,
-      SOLAR_COLOR,
-      true
+      SOLAR_COLOR
    };
    rows[EXPANDED_TOTAL_ROW] = {
       TOTAL_ITEM,
       isNow ? latestReadings.consumptionKw : latestReadings.consumptionTodayKwh,
       latestReadings.consumptionYesterdayKwh,
-      TOTAL_COLOR,
-      true
+      BLUE_TEXT_COLOR
    };
    rows[EXPANDED_HVAC_ROW] = {
       HVAC_ITEM,
       isNow ? latestReadings.hvacKw : latestReadings.hvacTodayKwh,
       latestReadings.hvacYesterdayKwh,
-      HVAC_COLOR,
-      true
+      BLUE_TEXT_COLOR
    };
 
-   size_t dynamicCount = min<size_t>(candidates.size(), NUM_EXPANDED_DYNAMIC_ROWS);
+   size_t maxScrollOffset = (candidates.size() > NUM_EXPANDED_DYNAMIC_ROWS)
+      ? (candidates.size() - NUM_EXPANDED_DYNAMIC_ROWS)
+      : 0;
+   expandedMaxScrollOffset = maxScrollOffset;
+   if (expandedScrollOffset > maxScrollOffset)
+   {
+      expandedScrollOffset = maxScrollOffset;
+   }
+
+   size_t dynamicCount = min<size_t>(candidates.size() - expandedScrollOffset, NUM_EXPANDED_DYNAMIC_ROWS);
    for (size_t i = 0; i < dynamicCount; i++)
    {
-      rows[EXPANDED_DYNAMIC_START + i] = candidates[i];
+      rows[EXPANDED_DYNAMIC_START + i] = candidates[expandedScrollOffset + i];
    }
 
    if (!isNow)
    {
       float maxRowValue = 0.0f;
-      for (uint8_t i = 0; i < NUM_EXPANDED_BARS; i++)
+      for (uint8_t i = 0; i < EXPANDED_DYNAMIC_START; i++)
       {
          if (std::isfinite(rows[i].value) && rows[i].value > maxRowValue)
          {
             maxRowValue = rows[i].value;
+         }
+      }
+      for (const ExpandedRowEntry& candidate : candidates)
+      {
+         if (std::isfinite(candidate.value) && candidate.value > maxRowValue)
+         {
+            maxRowValue = candidate.value;
          }
       }
       updateEnergyBarScale(maxRowValue);
@@ -1548,22 +1655,6 @@ void drawExpandedTodayDynamic()
       if (i >= EXPANDED_DYNAMIC_START)
       {
          updateExpandedRowLabel(i, rows[i].label);
-
-         if (expandedBarLayout.rowIsHeading[i] != rows[i].isHeading)
-         {
-            expandedBarLayout.rowIsHeading[i] = rows[i].isHeading;
-            sketch.arduino.display.fillRect(
-               expandedBarLayout.barLeftX,
-               expandedBarLayout.barBandY[i],
-               expandedBarLayout.barWidth,
-               expandedBarLayout.subBandHeight,
-               static_cast<uint16_t>(Color::BLACK));
-            int16_t rowBarHeight = rows[i].isHeading ? expandedBarLayout.headingBarHeight : expandedBarLayout.subBarHeight;
-            int16_t barY = expandedBarLayout.barBandY[i] + (expandedBarLayout.subBandHeight - rowBarHeight) / 2;
-            expandedBarLayout.bars[i]->setRect(Rect16(expandedBarLayout.barLeftX, barY, expandedBarLayout.barWidth, rowBarHeight));
-         }
-
-         expandedBarLayout.bars[i]->setColor(rows[i].color);
       }
 
       float v = rows[i].value;
@@ -1590,6 +1681,8 @@ void drawExpandedTodayDynamic()
          expandedBarYesterdayValues[i].draw(yestText, YESTERDAY_COLOR);
       }
    }
+
+   drawExpandedScrollbar(candidates.size(), expandedScrollOffset);
 }
 
 ///
@@ -1614,13 +1707,13 @@ void drawFields()
 
 ///
 /// <summary>
-/// Computes the layout and constructs the 6 horizontal bars (Solar, Total, House, Garage,
-/// Barn, and center-zero Net) for a MultiBar section.
+/// Computes the layout and constructs the 4 horizontal bars (Solar, Total, HVAC, and
+/// center-zero Net) for a MultiBar section.
 /// </summary>
 /// <param name="layout">Target MultiBarLayout structure to populate.</param>
 /// <param name="sectionRect">Bounding rectangle of the section's content area.</param>
 /// <param name="maxScale">Full-scale positive magnitude (0..maxScale for components, -maxScale..+maxScale for Net).</param>
-/// <param name="values">Five right-aligned DisplayValue widgets for Solar, Total, House, Garage, and Barn.</param>
+/// <param name="values">Three right-aligned DisplayValue widgets for Solar, Total, and HVAC.</param>
 /// <param name="netValueWidget">Right-aligned DisplayValue widget for the signed Net readout.</param>
 /// <param name="barLeftX">Shared left X pixel coordinate for all bars.</param>
 /// <param name="barWidth">Shared pixel width for all bars.</param>
@@ -1662,11 +1755,22 @@ void initMultiBarLayout(
 
       layout->barTextY[i] = textY;
       (*values)[i].setPosition(displayWidth, textY);
-      layout->bars[i] = new HorizontalBar(
-         Rect16(barLeftX, barY, barWidth, barHeight),
-         componentRange,
-         MULTI_BAR_COLORS[i],
-         BAR_TRACK_COLOR);
+      if (i == MULTI_BAR_HVAC_ROW)
+      {
+         layout->hvacBar = new StackedHorizontalBar(
+            Rect16(barLeftX, barY, barWidth, barHeight),
+            componentRange,
+            BAR_TRACK_COLOR);
+         layout->bars[i] = layout->hvacBar;
+      }
+      else
+      {
+         layout->bars[i] = new HorizontalBar(
+            Rect16(barLeftX, barY, barWidth, barHeight),
+            componentRange,
+            MULTI_BAR_COLORS[i],
+            BAR_TRACK_COLOR);
+      }
    }
 
    int16_t netBandY = firstBandY + NUM_MULTI_BARS * (bandHeight + barGap);
@@ -1684,8 +1788,8 @@ void initMultiBarLayout(
 ///
 /// <summary>
 /// Computes the layout and constructs the 14 horizontal bars for the full-screen Details
-/// bar view (Solar, Total, HVAC, a group gap, and 11 dynamic rows for House/Garage/Barn
-/// headings plus the top 8 ranked circuits).
+/// bar view (Solar, Total, and HVAC pinned at the top, a group gap, 11 scrollable dynamic
+/// rows for individual circuits, and a right-edge scrollbar).
 /// </summary>
 /// <param name="layout">Target ExpandedBarLayout structure to populate.</param>
 /// <param name="sectionRect">Full-screen content bounding rectangle below the main title.</param>
@@ -1719,16 +1823,17 @@ void initExpandedBarLayout(
    size_t todayCostTotalChars = Format("$###.##").length() + TODAY_YESTERDAY_GAP_CHARS + YESTERDAY_COST_CHARS;
    size_t todayPctTotalChars = Format("###.#%").length() + TODAY_YESTERDAY_GAP_CHARS + YESTERDAY_PERCENT_CHARS;
 
+   int16_t contentRightX = displayWidth - EXPANDED_SCROLLBAR_WIDTH_PX - EXPANDED_SCROLLBAR_GAP_PX;
    int16_t barLeftX = layout->labelLeftX + layout->labelWidth + EXPANDED_LABEL_GAP_PX;
-   int16_t nowBarRightX = displayWidth - static_cast<int16_t>(maxNowFormatChars) * charWidth - CHART_LABEL_GAP_PX;
+   int16_t nowBarRightX = contentRightX - static_cast<int16_t>(maxNowFormatChars) * charWidth - CHART_LABEL_GAP_PX;
    int16_t nowBarWidth = max<int16_t>(16, nowBarRightX - barLeftX);
 
    int16_t maxTodayWithYestWidth = static_cast<int16_t>(max(max(todayKwhTotalChars, todayCostTotalChars), todayPctTotalChars)) * charWidth;
-   int16_t todayBarRightWithYest = displayWidth - maxTodayWithYestWidth - CHART_LABEL_GAP_PX;
+   int16_t todayBarRightWithYest = contentRightX - maxTodayWithYestWidth - CHART_LABEL_GAP_PX;
    layout->showYesterday = (todayBarRightWithYest - barLeftX) >= MULTI_BAR_MIN_YESTERDAY_BAR_WIDTH_PX;
    int16_t todayBarRightX = layout->showYesterday
       ? todayBarRightWithYest
-      : (displayWidth - static_cast<int16_t>(maxTodayOnlyFormatChars) * charWidth - CHART_LABEL_GAP_PX);
+      : (contentRightX - static_cast<int16_t>(maxTodayOnlyFormatChars) * charWidth - CHART_LABEL_GAP_PX);
    int16_t todayBarWidth = max<int16_t>(16, todayBarRightX - barLeftX);
 
    layout->barLeftX = barLeftX;
@@ -1738,6 +1843,8 @@ void initExpandedBarLayout(
    layout->nowValuesLeftX = nowBarRightX;
    layout->barWidth = todayBarWidth;
    layout->valuesLeftX = todayBarRightX;
+   layout->contentRightX = contentRightX;
+   layout->scrollbarX = displayWidth - EXPANDED_SCROLLBAR_WIDTH_PX;
    int16_t barWidth = todayBarWidth;
 
    constexpr uint8_t NUM_MAIN_ROWS = NUM_EXPANDED_FIXED_ROWS;
@@ -1766,12 +1873,10 @@ void initExpandedBarLayout(
    }
 
    int16_t mainBarHeight = min<int16_t>(mainBandHeight, isLargeDisplay ? MULTI_BAR_MAX_HEIGHT_LARGE_PX : rowHeight);
-   int16_t headingBarHeight = min<int16_t>(subBandHeight, mainBarHeight);
-   int16_t subBarHeight = max<int16_t>(4, static_cast<int16_t>(std::lround(headingBarHeight * EXPANDED_SUB_HEIGHT_RATIO)));
+   int16_t subBarHeight = max<int16_t>(4, static_cast<int16_t>(std::lround(min(subBandHeight, mainBarHeight) * EXPANDED_SUB_HEIGHT_RATIO)));
    layout->mainBandHeight = mainBandHeight;
    layout->mainBarHeight = mainBarHeight;
    layout->subBandHeight = subBandHeight;
-   layout->headingBarHeight = headingBarHeight;
    layout->subBarHeight = subBarHeight;
 
    int16_t totalRowsHeight = NUM_MAIN_ROWS * mainBandHeight + NUM_DYNAMIC_ROWS * subBandHeight + totalGapHeight;
@@ -1792,12 +1897,11 @@ void initExpandedBarLayout(
       int16_t textY = bandY + (rowBandHeight - rowHeight) / 2;
       Color initialColor = (i == EXPANDED_SOLAR_ROW) ? SOLAR_COLOR
          : ((i == EXPANDED_TOTAL_ROW) ? TOTAL_COLOR
-            : ((i == EXPANDED_HVAC_ROW) ? HVAC_COLOR : EXPANDED_SUB_COLOR));
+            : (fixedRow ? HVAC_COLOR : EXPANDED_SUB_COLOR));
 
       layout->barBandY[i] = bandY;
       layout->barTextY[i] = textY;
-      layout->rowIsHeading[i] = fixedRow;
-      (*values)[i].setPosition(displayWidth, textY);
+      (*values)[i].setPosition(contentRightX, textY);
       layout->bars[i] = new HorizontalBar(
          Rect16(barLeftX, barY, barWidth, rowBarHeight),
          energyRange,
@@ -1806,6 +1910,10 @@ void initExpandedBarLayout(
 
       bandY += rowBandHeight + barGap;
    }
+
+   layout->rowStepPx = subBandHeight + barGap;
+   layout->scrollbarTopY = layout->barBandY[EXPANDED_DYNAMIC_START];
+   layout->scrollbarHeight = (layout->barBandY[NUM_EXPANDED_BARS - 1] + subBandHeight) - layout->scrollbarTopY;
 
    int16_t gapTop = layout->barBandY[EXPANDED_DYNAMIC_START - 1] + mainBandHeight;
    int16_t gapBottom = layout->barBandY[EXPANDED_DYNAMIC_START];
@@ -2005,7 +2113,7 @@ void applyMainUnitFormats()
 ///
 void applyExpandedUnitFormats()
 {
-   int16_t displayWidth = sketch.arduino.width();
+   int16_t contentRightX = expandedBarLayout.contentRightX;
    int16_t charWidth = sketch.arduino.charW(TABLE_TEXT_SIZE);
    const bool isNow = (expandedMetric == ExpandedMetric::NOW);
    const bool showYesterday = !isNow && expandedBarLayout.showYesterday;
@@ -2028,8 +2136,8 @@ void applyExpandedUnitFormats()
       ? YESTERDAY_COST_CHARS
       : ((expandedUnit == ExpandedUnit::PERCENT) ? YESTERDAY_PERCENT_CHARS : YESTERDAY_KWH_CHARS);
    const int16_t valueRightX = showYesterday
-      ? (displayWidth - static_cast<int16_t>(yestChars + TODAY_YESTERDAY_GAP_CHARS) * charWidth)
-      : displayWidth;
+      ? (contentRightX - static_cast<int16_t>(yestChars + TODAY_YESTERDAY_GAP_CHARS) * charWidth)
+      : contentRightX;
 
    for (uint8_t i = 0; i < NUM_EXPANDED_BARS; i++)
    {
@@ -2037,9 +2145,7 @@ void applyExpandedUnitFormats()
       {
          bool fixedRow = (i < EXPANDED_DYNAMIC_START);
          int16_t rowBandHeight = fixedRow ? expandedBarLayout.mainBandHeight : expandedBarLayout.subBandHeight;
-         int16_t rowBarHeight = fixedRow
-            ? expandedBarLayout.mainBarHeight
-            : (expandedBarLayout.rowIsHeading[i] ? expandedBarLayout.headingBarHeight : expandedBarLayout.subBarHeight);
+         int16_t rowBarHeight = fixedRow ? expandedBarLayout.mainBarHeight : expandedBarLayout.subBarHeight;
          int16_t barY = expandedBarLayout.barBandY[i] + (rowBandHeight - rowBarHeight) / 2;
          expandedBarLayout.bars[i]->setRect(Rect16(expandedBarLayout.barLeftX, barY, targetBarWidth, rowBarHeight));
          expandedBarLayout.bars[i]->setRange(barRange);
@@ -2049,7 +2155,7 @@ void applyExpandedUnitFormats()
       if (showYesterday)
       {
          expandedBarYesterdayValues[i].setFormat(Format(yestChars));
-         expandedBarYesterdayValues[i].setPosition(displayWidth, expandedBarLayout.barTextY[i]);
+         expandedBarYesterdayValues[i].setPosition(contentRightX, expandedBarLayout.barTextY[i]);
       }
    }
 
@@ -2510,13 +2616,13 @@ void sampleTodayChart()
 
 ///
 /// <summary>
-/// Draws the right-aligned left-side labels (Solar, Total, House, Garage, Barn, and Net)
-/// and resets the bar and value widgets for a 6-row MultiBar section.
+/// Draws the right-aligned left-side labels (Solar, Total, HVAC, and Net) and resets the
+/// bar and value widgets for a 4-row MultiBar section.
 /// </summary>
 /// <param name="layout">Laid-out multi-bar widgets and row coordinates.</param>
-/// <param name="values">Five right-aligned DisplayValue widgets for Solar, Total, House, Garage, and Barn.</param>
+/// <param name="values">Three right-aligned DisplayValue widgets for Solar, Total, and HVAC.</param>
 /// <param name="netValueWidget">Right-aligned DisplayValue widget for the signed Net readout.</param>
-/// <param name="yesterdayValues">Optional five right-aligned yesterday DisplayValue widgets.</param>
+/// <param name="yesterdayValues">Optional three right-aligned yesterday DisplayValue widgets.</param>
 /// <param name="netYesterdayWidget">Optional right-aligned yesterday Net DisplayValue widget.</param>
 ///
 void renderMultiBarStatic(
@@ -2878,12 +2984,15 @@ void renderExpandedTodayStatic()
       expandedBarValues[i].invalidate();
       expandedBarYesterdayValues[i].invalidate();
    }
+
+   expandedBarLayout.lastScrollTotal = SIZE_MAX;
+   expandedBarLayout.lastScrollOffset = SIZE_MAX;
 }
 
 ///
 /// <summary>
-/// Draws the full-screen Details bar chart view (Solar, Total, HVAC, globally sorted
-/// House/Garage/Barn totals and individual Item (Location) circuits, bars, and
+/// Draws the full-screen Details bar chart view (Solar, Total, and HVAC pinned at the top,
+/// followed by scrollable globally sorted individual Item (Location) circuits, bars, and
 /// right-aligned values).
 /// </summary>
 /// <param name="clearArea">True to clear the full expanded content area before drawing.</param>
@@ -2907,19 +3016,19 @@ void renderExpandedTodayView(bool clearArea)
 ///
 /// <summary>
 /// Clears any leftover pixels in the right-aligned expanded value columns when switching
-/// between unit formats of different widths, without touching the bars.
+/// between unit formats of different widths, without touching the bars or scrollbar.
 /// </summary>
-/// <param name="displayWidth">Full display width in pixels.</param>
 /// <param name="rowHeight">Character height for TABLE_TEXT_SIZE.</param>
 ///
-void clearExpandedBarValueOverhang(int16_t displayWidth, int16_t rowHeight)
+void clearExpandedBarValueOverhang(int16_t rowHeight)
 {
+   int16_t contentRightX = expandedBarLayout.contentRightX;
    const bool showYesterday = (expandedMetric == ExpandedMetric::TODAY) && expandedBarLayout.showYesterday;
    for (uint8_t i = 0; i < NUM_EXPANDED_BARS; i++)
    {
       int16_t clearWidth = showYesterday
-         ? (displayWidth - expandedBarLayout.valuesLeftX)
-         : ((displayWidth - expandedBarValues[i].width()) - expandedBarLayout.valuesLeftX);
+         ? (contentRightX - expandedBarLayout.valuesLeftX)
+         : ((contentRightX - expandedBarValues[i].width()) - expandedBarLayout.valuesLeftX);
       if (clearWidth > 0)
       {
          sketch.arduino.display.fillRect(
@@ -2944,7 +3053,7 @@ void clearExpandedBarValueOverhang(int16_t displayWidth, int16_t rowHeight)
 /// the pixels that the new value sprites are about to overwrite.
 /// </summary>
 /// <param name="layout">MultiBar layout providing row Y positions.</param>
-/// <param name="values">Five right-aligned component DisplayValue widgets.</param>
+/// <param name="values">Three right-aligned component DisplayValue widgets.</param>
 /// <param name="netValueWidget">Right-aligned Net DisplayValue widget.</param>
 /// <param name="displayWidth">Full display width in pixels.</param>
 /// <param name="rowHeight">Character height for TABLE_TEXT_SIZE.</param>
@@ -3006,7 +3115,7 @@ void toggleDisplayUnit()
       displayUnit = (expandedUnit == ExpandedUnit::KWH) ? DisplayUnit::KW : DisplayUnit::COST;
       saveViewPreferences();
       applyExpandedUnitFormats();
-      clearExpandedBarValueOverhang(displayWidth, rowHeight);
+      clearExpandedBarValueOverhang(rowHeight);
       drawTitleNet();
       drawExpandedTodayDynamic();
       return;
@@ -3190,89 +3299,219 @@ void drawStatic()
 
 ///
 /// <summary>
+/// Toggles between the dual-section main view and the full-screen Details view, resetting
+/// the scroll position and dynamic circuit maps, updating telemetry filters, and redrawing
+/// the heading and content area.
+/// </summary>
+///
+void toggleExpandedTodayView()
+{
+   showingExpandedToday = !showingExpandedToday;
+   expandedScrollOffset = 0;
+   expandedMaxScrollOffset = 0;
+   saveViewPreferences();
+   powerCircuits.clear();
+   dailyCircuits.clear();
+   yesterdayCircuits.clear();
+   if (showingExpandedToday)
+   {
+      if (!expandedFormatsApplied ||
+          appliedExpandedUnit != expandedUnit ||
+          appliedExpandedMetric != expandedMetric ||
+          (expandedMetric == ExpandedMetric::TODAY && appliedExpandedEnergyBarMax != activeEnergyBarMax))
+      {
+         applyExpandedUnitFormats();
+      }
+   }
+   else if (!mainFormatsApplied || appliedMainUnit != displayUnit)
+   {
+      applyMainUnitFormats();
+   }
+   telemetryHandler.syncFilters(sketch.getClient());
+   drawTitle(true);
+   sketch.arduino.display.fillRect(
+      0,
+      expandedSectionRect.y,
+      sketch.arduino.width(),
+      sketch.arduino.height() - expandedSectionRect.y,
+      static_cast<uint16_t>(Color::BLACK));
+   if (showingExpandedToday)
+   {
+      renderExpandedTodayView(false);
+   }
+   else
+   {
+      renderNowSection(false);
+      renderTodaySection(false);
+   }
+}
+
+///
+/// <summary>
 /// Polls the touch panel for debounced taps on the upper-right settings gear, the Settings
 /// screen controls, the top heading (to toggle between the main view and "Details"),
-/// the bar-chart values column (to cycle units), or the top/bottom view sections.
+/// the bar-chart values column (to cycle units), the top/bottom main view sections, and
+/// vertical drag-to-scroll gestures in the Details list.
 /// </summary>
 ///
 void handleTouch()
 {
-   Point16 tap;
-   if (!sketch.arduino.pollTap(&tap))
+   Point16 touchPt;
+   bool tapped = false;
+   bool touched = sketch.arduino.pollTouch(&touchPt, &tapped);
+
+   if (!showingExpandedToday || showingSettings)
    {
-      return;
-   }
+      expandedTouch.active = false;
+      expandedTouch.dragging = false;
+      expandedTouch.tapEligible = false;
+      expandedTouch.wasTouching = touched;
+
+      if (!tapped)
+      {
+         return;
+      }
 
 #ifdef ARDUINO_TOUCH_SUPPORTED
-   if (showingSettings)
-   {
-      if (rateBoxRect.contains(tap))
+      if (showingSettings)
       {
-         editRateTouch();
-         drawSettingsScreen();
+         if (rateBoxRect.contains(touchPt))
+         {
+            editRateTouch();
+            drawSettingsScreen();
+         }
+         else if (okBoxRect.contains(touchPt))
+         {
+            showingSettings = false;
+            drawStatic();
+         }
+         return;
       }
-      else if (okBoxRect.contains(tap))
-      {
-         showingSettings = false;
-         drawStatic();
-      }
-      return;
-   }
 
-   if (gearTouchRect.contains(tap))
-   {
-      showingSettings = true;
-      drawSettingsScreen();
-      return;
-   }
+      if (gearTouchRect.contains(touchPt))
+      {
+         showingSettings = true;
+         drawSettingsScreen();
+         return;
+      }
 #endif
 
-   if (titleTouchRect.contains(tap))
-   {
-      showingExpandedToday = !showingExpandedToday;
-      saveViewPreferences();
-      powerCircuits.clear();
-      dailyCircuits.clear();
-      yesterdayCircuits.clear();
-      if (showingExpandedToday)
+      if (titleTouchRect.contains(touchPt))
       {
-         if (!expandedFormatsApplied ||
-             appliedExpandedUnit != expandedUnit ||
-             appliedExpandedMetric != expandedMetric ||
-             (expandedMetric == ExpandedMetric::TODAY && appliedExpandedEnergyBarMax != activeEnergyBarMax))
+         toggleExpandedTodayView();
+         expandedTouch.wasTouching = true;
+         return;
+      }
+
+      if (nowTouchRect.contains(touchPt))
+      {
+         if (topViewMode == TopViewMode::BARS && touchPt.x >= multiBarValuesLeftX)
          {
-            applyExpandedUnitFormats();
+            toggleDisplayUnit();
+         }
+         else
+         {
+            topViewMode = (topViewMode == TopViewMode::BARS)
+               ? TopViewMode::TODAY_HISTORY
+               : TopViewMode::BARS;
+            saveViewPreferences();
+            renderNowSection(true);
          }
       }
-      else if (!mainFormatsApplied || appliedMainUnit != displayUnit)
+      else if (todayTouchRect.contains(touchPt))
       {
-         applyMainUnitFormats();
-      }
-      telemetryHandler.syncFilters(sketch.getClient());
-      drawTitle(true);
-      sketch.arduino.display.fillRect(
-         0,
-         expandedSectionRect.y,
-         sketch.arduino.width(),
-         sketch.arduino.height() - expandedSectionRect.y,
-         static_cast<uint16_t>(Color::BLACK));
-      if (showingExpandedToday)
-      {
-         renderExpandedTodayView(false);
-      }
-      else
-      {
-         renderNowSection(false);
-         renderTodaySection(false);
+         if (touchPt.x >= todayMultiBarValuesLeftX)
+         {
+            toggleDisplayUnit();
+         }
       }
       return;
    }
 
-   if (showingExpandedToday)
+   if (tapped)
    {
-      if (tap.y >= expandedSectionRect.y)
+#ifdef ARDUINO_TOUCH_SUPPORTED
+      if (gearTouchRect.contains(touchPt))
       {
-         if (tap.x >= expandedBarLayout.valuesLeftX)
+         expandedTouch.active = false;
+         expandedTouch.dragging = false;
+         expandedTouch.tapEligible = false;
+         expandedTouch.wasTouching = touched;
+         showingSettings = true;
+         drawSettingsScreen();
+         return;
+      }
+#endif
+
+      if (titleTouchRect.contains(touchPt))
+      {
+         expandedTouch.active = false;
+         expandedTouch.dragging = false;
+         expandedTouch.tapEligible = false;
+         expandedTouch.wasTouching = touched;
+         toggleExpandedTodayView();
+         return;
+      }
+   }
+
+   if (touched)
+   {
+      if (!expandedTouch.wasTouching && touchPt.y >= expandedSectionRect.y)
+      {
+         expandedTouch.active = true;
+         expandedTouch.dragging = false;
+         expandedTouch.tapEligible = tapped;
+         expandedTouch.startPoint = touchPt;
+         expandedTouch.anchorY = touchPt.y;
+      }
+      else if (expandedTouch.active)
+      {
+         int dyFromStart = touchPt.y - expandedTouch.startPoint.y;
+         if (!expandedTouch.dragging && std::abs(dyFromStart) >= EXPANDED_DRAG_THRESHOLD_PX)
+         {
+            expandedTouch.dragging = true;
+         }
+
+         if (expandedTouch.dragging)
+         {
+            int16_t rowStepPx = max<int16_t>(1, expandedBarLayout.rowStepPx);
+            int deltaY = expandedTouch.anchorY - touchPt.y;
+            if (std::abs(deltaY) >= rowStepPx)
+            {
+               int32_t steps = deltaY / rowStepPx;
+               int32_t desired = static_cast<int32_t>(expandedScrollOffset) + steps;
+               int32_t clamped = std::clamp<int32_t>(desired, 0, static_cast<int32_t>(expandedMaxScrollOffset));
+               if (desired != clamped)
+               {
+                  expandedTouch.anchorY = touchPt.y;
+               }
+               else
+               {
+                  expandedTouch.anchorY -= static_cast<int16_t>(steps * rowStepPx);
+               }
+
+               if (static_cast<size_t>(clamped) != expandedScrollOffset)
+               {
+                  expandedScrollOffset = static_cast<size_t>(clamped);
+                  readingsDirty = false;
+                  displayTimer.reset();
+                  drawExpandedTodayDynamic();
+               }
+            }
+         }
+      }
+   }
+   else if (expandedTouch.active)
+   {
+      bool shouldTap = !expandedTouch.dragging && expandedTouch.tapEligible;
+      Point16 tapPt = expandedTouch.startPoint;
+      expandedTouch.active = false;
+      expandedTouch.dragging = false;
+      expandedTouch.tapEligible = false;
+
+      if (shouldTap)
+      {
+         if (tapPt.x >= expandedBarLayout.valuesLeftX)
          {
             toggleDisplayUnit();
          }
@@ -3281,37 +3520,16 @@ void handleTouch()
             expandedMetric = (expandedMetric == ExpandedMetric::TODAY)
                ? ExpandedMetric::NOW
                : ExpandedMetric::TODAY;
+            expandedScrollOffset = 0;
             saveViewPreferences();
             applyExpandedUnitFormats();
             drawTitle(true);
             renderExpandedTodayView(true);
          }
       }
-      return;
    }
 
-   if (nowTouchRect.contains(tap))
-   {
-      if (topViewMode == TopViewMode::BARS && tap.x >= multiBarValuesLeftX)
-      {
-         toggleDisplayUnit();
-      }
-      else
-      {
-         topViewMode = (topViewMode == TopViewMode::BARS)
-            ? TopViewMode::TODAY_HISTORY
-            : TopViewMode::BARS;
-         saveViewPreferences();
-         renderNowSection(true);
-      }
-   }
-   else if (todayTouchRect.contains(tap))
-   {
-      if (tap.x >= todayMultiBarValuesLeftX)
-      {
-         toggleDisplayUnit();
-      }
-   }
+   expandedTouch.wasTouching = touched;
 }
 
 ///
@@ -3339,18 +3557,14 @@ void onTelemetryTopic(const std::string& topic, const TelemetryTopicMetadata& me
       return;
    }
 
-   bool isGroupTotal = equalsIgnoreCase(metadata.item, TOTAL_ITEM)
-      && (equalsIgnoreCase(metadata.location, HOUSE_LOCATION)
-         || equalsIgnoreCase(metadata.location, GARAGE_LOCATION)
-         || equalsIgnoreCase(metadata.location, BARN_LOCATION));
+   bool isTotalItem = equalsIgnoreCase(metadata.item, TOTAL_ITEM);
    bool isHvac = metadata.location.empty() && equalsIgnoreCase(metadata.item, HVAC_ITEM);
 
    if (isYesterday)
    {
-      bool isSummary = isGroupTotal
+      bool isSummary = isTotalItem
          || isHvac
-         || equalsIgnoreCase(metadata.item, SOLAR_ITEM)
-         || equalsIgnoreCase(metadata.item, TOTAL_ITEM);
+         || equalsIgnoreCase(metadata.item, SOLAR_ITEM);
       if (isSummary)
       {
          return;
@@ -3373,7 +3587,7 @@ void onTelemetryTopic(const std::string& topic, const TelemetryTopicMetadata& me
    }
 
    std::map<std::string, TrackedCircuit>* targetMap = isPower ? &powerCircuits : &dailyCircuits;
-   if (metadata.hasTag(POWERHUB_SHOWN_TAG) && !isGroupTotal && !isHvac)
+   if (metadata.hasTag(POWERHUB_SHOWN_TAG) && !isTotalItem && !isHvac)
    {
       auto it = targetMap->find(topic);
       std::string itemName = !metadata.item.empty() ? metadata.item : topic;
@@ -3471,9 +3685,9 @@ void onTelemetryTopicSample(const std::string& topic, double value, int64_t dtMi
 
 ///
 /// <summary>
-/// Receives incoming telemetry samples for solar, whole-home, and per-building (House,
-/// Garage, and Barn) summary power and daily/yesterday energy topics, converting live
-/// Watts readings to kW and keeping daily/yesterday energy readings in kWh.
+/// Receives incoming telemetry samples for solar, whole-home, and HVAC summary power and
+/// daily/yesterday energy topics, converting live Watts readings to kW and keeping
+/// daily/yesterday energy readings in kWh.
 /// </summary>
 /// <param name="metadata">Structured topic metadata identifying location, item, group, and quantity.</param>
 /// <param name="value">Sample value (Watts for Power, kWh for DailyEnergy and YesterdayEnergy).</param>
@@ -3550,49 +3764,44 @@ void onTelemetrySample(const TelemetryTopicMetadata& metadata, double value, int
          return;
       }
    }
-   else if (equalsIgnoreCase(metadata.location, HOUSE_LOCATION) && equalsIgnoreCase(metadata.item, TOTAL_ITEM))
+   else if (equalsIgnoreCase(metadata.item, HVAC_ITEM) && (isPower || isDaily))
    {
-      if (isPower)
+      if (equalsIgnoreCase(metadata.location, HOUSE_LOCATION))
       {
-         latestReadings.houseKw = scaledValue;
+         if (isPower)
+         {
+            latestReadings.houseHvacKw = scaledValue;
+         }
+         else
+         {
+            latestReadings.houseHvacTodayKwh = scaledValue;
+         }
       }
-      else if (isDaily)
+      else if (equalsIgnoreCase(metadata.location, GARAGE_LOCATION))
       {
-         latestReadings.houseTodayKwh = scaledValue;
+         if (isPower)
+         {
+            latestReadings.garageHvacKw = scaledValue;
+         }
+         else
+         {
+            latestReadings.garageHvacTodayKwh = scaledValue;
+         }
+      }
+      else if (equalsIgnoreCase(metadata.location, BARN_LOCATION))
+      {
+         if (isPower)
+         {
+            latestReadings.barnHvacKw = scaledValue;
+         }
+         else
+         {
+            latestReadings.barnHvacTodayKwh = scaledValue;
+         }
       }
       else
       {
-         latestReadings.houseYesterdayKwh = scaledValue;
-      }
-   }
-   else if (equalsIgnoreCase(metadata.location, GARAGE_LOCATION) && equalsIgnoreCase(metadata.item, TOTAL_ITEM))
-   {
-      if (isPower)
-      {
-         latestReadings.garageKw = scaledValue;
-      }
-      else if (isDaily)
-      {
-         latestReadings.garageTodayKwh = scaledValue;
-      }
-      else
-      {
-         latestReadings.garageYesterdayKwh = scaledValue;
-      }
-   }
-   else if (equalsIgnoreCase(metadata.location, BARN_LOCATION) && equalsIgnoreCase(metadata.item, TOTAL_ITEM))
-   {
-      if (isPower)
-      {
-         latestReadings.barnKw = scaledValue;
-      }
-      else if (isDaily)
-      {
-         latestReadings.barnTodayKwh = scaledValue;
-      }
-      else
-      {
-         latestReadings.barnYesterdayKwh = scaledValue;
+         return;
       }
    }
    else
@@ -3648,7 +3857,7 @@ void onTelemetryTopicRemoved(const std::string& topic)
 /// Formats the latest solar and power telemetry readings as a human-readable string for
 /// the DeviceServer "GetReadings" command.
 /// </summary>
-/// <returns>Formatted summary of live solar production, home consumption, per-building usage, and daily energy.</returns>
+/// <returns>Formatted summary of live solar production, home consumption, HVAC usage, and daily energy.</returns>
 ///
 std::string formatReadings()
 {
@@ -3676,26 +3885,18 @@ std::string formatReadings()
           << " (" << formatMetric(latestReadings.productionTodayKwh, "kWh today") << "), "
           << "Usage: " << formatMetric(latestReadings.consumptionKw, "kW")
           << " (" << formatMetric(latestReadings.consumptionTodayKwh, "kWh today") << "), "
+          << "HVAC: " << formatMetric(latestReadings.hvacKw, "kW")
+          << " (" << formatMetric(latestReadings.hvacTodayKwh, "kWh today") << "), "
           << "Net: " << formatMetric(netPowerKw, "kW")
-          << " (" << formatMetric(netEnergyKwh, "kWh today") << "), "
-          << "House: " << formatMetric(latestReadings.houseKw, "kW")
-          << " (" << formatMetric(latestReadings.houseTodayKwh, "kWh today") << "), "
-          << "Garage: " << formatMetric(latestReadings.garageKw, "kW")
-          << " (" << formatMetric(latestReadings.garageTodayKwh, "kWh today") << "), "
-          << "Barn: " << formatMetric(latestReadings.barnKw, "kW")
-          << " (" << formatMetric(latestReadings.barnTodayKwh, "kWh today") << ")";
+          << " (" << formatMetric(netEnergyKwh, "kWh today") << ")";
    if (!std::isnan(latestReadings.productionYesterdayKwh) ||
       !std::isnan(latestReadings.consumptionYesterdayKwh) ||
-      !std::isnan(latestReadings.houseYesterdayKwh) ||
-      !std::isnan(latestReadings.garageYesterdayKwh) ||
-      !std::isnan(latestReadings.barnYesterdayKwh))
+      !std::isnan(latestReadings.hvacYesterdayKwh))
    {
       stream << ", Yesterday: Solar " << formatMetric(latestReadings.productionYesterdayKwh, "kWh")
              << ", Usage " << formatMetric(latestReadings.consumptionYesterdayKwh, "kWh")
-             << ", Net " << formatMetric(netYesterdayEnergyKwh, "kWh")
-             << ", House " << formatMetric(latestReadings.houseYesterdayKwh, "kWh")
-             << ", Garage " << formatMetric(latestReadings.garageYesterdayKwh, "kWh")
-             << ", Barn " << formatMetric(latestReadings.barnYesterdayKwh, "kWh");
+             << ", HVAC " << formatMetric(latestReadings.hvacYesterdayKwh, "kWh")
+             << ", Net " << formatMetric(netYesterdayEnergyKwh, "kWh");
    }
    return stream.str();
 }

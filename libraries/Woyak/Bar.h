@@ -1425,3 +1425,195 @@ public:
       _hasDrawn = true;
    }
 };
+
+///
+/// <summary>
+/// Horizontal bar that renders an ordered sequence of stacked colored segments left to
+/// right across a value range (element 0 at the left edge), filling any remaining width
+/// with the background track color.
+/// </summary>
+///
+class StackedHorizontalBar : public Bar
+{
+public:
+   ///
+   /// <summary>
+   /// A single stacked segment's non-negative magnitude and fill color.
+   /// </summary>
+   ///
+   struct Segment
+   {
+      float value = 0.0f;
+      Color color = Color::WHITE;
+   };
+
+protected:
+   struct PaintedSpan
+   {
+      int16_t endPx = 0;
+      Color color = Color::BLACK;
+
+      bool operator==(const PaintedSpan& other) const
+      {
+         return endPx == other.endPx && color == other.color;
+      }
+   };
+
+   bool _hasDrawn = false;
+   std::vector<Segment> _segments;
+   std::vector<PaintedSpan> _lastSpans;
+
+   void _computeSpans(std::vector<PaintedSpan>* spans) const
+   {
+      ASSERT(spans != nullptr);
+
+      spans->clear();
+      if (_rect.width <= 0)
+      {
+         return;
+      }
+
+      float span = _range.max - _range.min;
+      int16_t paintedEnd = 0;
+      float cumulativeVal = 0.0f;
+
+      for (const Segment& seg : _segments)
+      {
+         if (std::isnan(seg.value) || seg.value <= 0.0f)
+         {
+            continue;
+         }
+
+         cumulativeVal += seg.value;
+         float norm = (span > 0.0f) ? constrain((cumulativeVal - _range.min) / span, 0.0f, 1.0f) : 0.0f;
+         int16_t segEnd = static_cast<int16_t>(norm * _rect.width + 0.5f);
+         if (segEnd > _rect.width)
+         {
+            segEnd = _rect.width;
+         }
+
+         if (segEnd > paintedEnd)
+         {
+            spans->push_back({ segEnd, seg.color });
+            paintedEnd = segEnd;
+         }
+      }
+   }
+
+   void _draw(LGFX* display) override
+   {
+      ASSERT(display != nullptr);
+
+      if (_rect.width <= 0 || _rect.height <= 0)
+      {
+         return;
+      }
+
+      int16_t startX = 0;
+      for (const PaintedSpan& span : _lastSpans)
+      {
+         if (span.endPx > startX)
+         {
+            display->fillRect(
+               _rect.x + startX,
+               _rect.y,
+               span.endPx - startX,
+               _rect.height,
+               static_cast<uint16_t>(span.color));
+            startX = span.endPx;
+         }
+      }
+
+      if (startX < _rect.width)
+      {
+         display->fillRect(
+            _rect.x + startX,
+            _rect.y,
+            _rect.width - startX,
+            _rect.height,
+            static_cast<uint16_t>(_backgroundColor));
+      }
+   }
+
+public:
+   ///
+   /// <summary>
+   /// Initializes a new instance of the StackedHorizontalBar class.
+   /// </summary>
+   /// <param name="rect">Bounding rectangle of the bar.</param>
+   /// <param name="range">Value range mapped across the bar width.</param>
+   /// <param name="backgroundColor">Color used to render the unfilled track portion of the bar.</param>
+   ///
+   StackedHorizontalBar(Rect16 rect, RangeF range, Color backgroundColor)
+      : Bar(rect, range, Color::WHITE, backgroundColor)
+   {
+   }
+
+   ///
+   /// <summary>
+   /// Sets the ordered list of stacked segments rendered left to right (element 0 at the left edge).
+   /// </summary>
+   /// <param name="segments">Segments to stack left to right.</param>
+   ///
+   void setSegments(const std::vector<Segment>& segments)
+   {
+      _segments = segments;
+   }
+
+   ///
+   /// <summary>
+   /// Sets the ordered list of stacked segments rendered left to right (element 0 at the left edge).
+   /// </summary>
+   /// <param name="segments">Segments to stack left to right.</param>
+   ///
+   void setSegments(std::initializer_list<Segment> segments)
+   {
+      _segments.assign(segments);
+   }
+
+   ///
+   /// <summary>
+   /// Resets the cached drawn state so the next draw() call performs a full redraw.
+   /// </summary>
+   /// <param name="lastValue">Unused base value; defaults to NAN.</param>
+   ///
+   void reset(float lastValue = NAN) override
+   {
+      Bar::reset(lastValue);
+      _hasDrawn = false;
+   }
+
+   ///
+   /// <summary>
+   /// Clears all stacked segments and resets for a full redraw.
+   /// </summary>
+   ///
+   void clear() override
+   {
+      _segments.clear();
+      _lastSpans.clear();
+      reset();
+   }
+
+   ///
+   /// <summary>
+   /// Draws the bar if any rendered segment pixel boundary or color has changed since the last draw.
+   /// </summary>
+   /// <param name="display">Target display instance.</param>
+   ///
+   void draw(LGFX* display) override
+   {
+      ASSERT(display != nullptr);
+
+      std::vector<PaintedSpan> spans;
+      _computeSpans(&spans);
+      if (_hasDrawn && spans == _lastSpans)
+      {
+         return;
+      }
+
+      _lastSpans = spans;
+      _draw(display);
+      _hasDrawn = true;
+   }
+};
