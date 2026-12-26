@@ -1136,7 +1136,10 @@ public:
       uint32_t timeoutMs = 0,
       bool allowCancel = false,
       bool allowEmpty = false,
-      bool* outCancelled = nullptr);
+      bool* outCancelled = nullptr,
+      uint8_t* selectedOption = nullptr,
+      uint8_t optionCount = 0,
+      const char* optionLabel = nullptr);
    String promptTouchNumber(
       const char* title,
       const String& initialValue = "",
@@ -2556,6 +2559,9 @@ inline size_t ArduinoWithDisplay::promptTouchOption(
 /// <param name="allowCancel">If true, shows a Cancel key and returns an empty string on cancel or timeout; if false, resets into safe mode on timeout.</param>
 /// <param name="allowEmpty">If true, OK is enabled even when the input box is empty and returns an empty string.</param>
 /// <param name="outCancelled">Optional pointer set to true if cancelled or timed out, false if submitted.</param>
+/// <param name="selectedOption">Optional selection updated on submit; zero means none.</param>
+/// <param name="optionCount">Number of numbered choices, from 1 to 6 when a selection is provided.</param>
+/// <param name="optionLabel">Label displayed before the choices.</param>
 /// <returns>The trimmed text entered by the user, or an empty string if empty, cancelled, or timed out.</returns>
 ///
 inline String ArduinoWithDisplay::promptTouchText(
@@ -2564,8 +2570,14 @@ inline String ArduinoWithDisplay::promptTouchText(
    uint32_t timeoutMs,
    bool allowCancel,
    bool allowEmpty,
-   bool* outCancelled)
+   bool* outCancelled,
+   uint8_t* selectedOption,
+   uint8_t optionCount,
+   const char* optionLabel)
 {
+   ASSERT(selectedOption == nullptr || (optionCount > 0 && optionCount <= 6 && optionLabel != nullptr));
+   ASSERT(selectedOption == nullptr || *selectedOption <= optionCount);
+
    if (outCancelled != nullptr)
    {
       *outCancelled = false;
@@ -2579,6 +2591,7 @@ inline String ArduinoWithDisplay::promptTouchText(
       BACKSPACE,
       CLEAR,
       SPACE,
+      OPTION,
       CANCEL,
       OK,
    };
@@ -2595,6 +2608,7 @@ inline String ArduinoWithDisplay::promptTouchText(
 
    String value = initialValue;
    value.trim();
+   uint8_t option = selectedOption != nullptr ? *selectedOption : 0;
 
    // Start shifted when empty so the first letter is capitalized by default.
    bool shifted = (value.length() == 0);
@@ -2603,7 +2617,7 @@ inline String ArduinoWithDisplay::promptTouchText(
 
    constexpr int16_t MARGIN_X = 6;
    constexpr int16_t GAP_X = 4;
-   constexpr size_t MAX_KEYS = 34;
+   constexpr size_t MAX_KEYS = 44;
 
    startWrite();
    clearDisplay();
@@ -2639,7 +2653,11 @@ inline String ArduinoWithDisplay::promptTouchText(
    int16_t kbTopY = boxY + boxH + boxKbGap;
    int16_t availH = height() - kbTopY - 4;
    int16_t rowsAvailH = availH - 4 * rowGapY - actionGapY;
-   int16_t keyH = rowsAvailH / 6;
+   if (selectedOption != nullptr)
+   {
+      rowsAvailH -= rowGapY;
+   }
+   int16_t keyH = rowsAvailH / (selectedOption != nullptr ? 7 : 6);
    int16_t maxKeyH = isLarge ? 54 : 38;
    if (keyH > maxKeyH)
    {
@@ -2655,7 +2673,7 @@ inline String ArduinoWithDisplay::promptTouchText(
    }
 
    int16_t maxActionKeyH = isLarge ? 72 : 44;
-   int16_t actionKeyH = rowsAvailH - 5 * keyH;
+   int16_t actionKeyH = rowsAvailH - (selectedOption != nullptr ? 6 : 5) * keyH;
    if (actionKeyH > maxActionKeyH)
    {
       actionKeyH = maxActionKeyH;
@@ -2717,7 +2735,8 @@ inline String ArduinoWithDisplay::promptTouchText(
    int16_t y2 = y1 + keyH + rowGapY;
    int16_t y3 = y2 + keyH + rowGapY;
    int16_t y4 = y3 + keyH + rowGapY;
-   int16_t y5 = y4 + keyH + actionGapY;
+   int16_t optionY = y4 + keyH + rowGapY;
+   int16_t y5 = selectedOption != nullptr ? optionY + keyH + actionGapY : y4 + keyH + actionGapY;
 
    auto buildKeys = [&]()
    {
@@ -2752,6 +2771,23 @@ inline String ArduinoWithDisplay::promptTouchText(
       keys[keyCount++] = { row0StartX, y4, modKeyW, keyH, KeyAction::SHIFT, 0 };
       keys[keyCount++] = { static_cast<int16_t>(row0StartX + modKeyW + GAP_X), y4, modKeyW, keyH, KeyAction::MODE, 0 };
       keys[keyCount++] = { static_cast<int16_t>(row0StartX + 2 * (modKeyW + GAP_X)), y4, modRightW, keyH, KeyAction::BACKSPACE, 0 };
+
+      if (selectedOption != nullptr)
+      {
+         setTextSize(2);
+         int16_t labelW = display.textWidth(optionLabel) + GAP_X;
+         int16_t noneW = display.textWidth("None") + 12;
+         int16_t optionW = (row0W - labelW - noneW - optionCount * GAP_X) / optionCount;
+         ASSERT(optionW >= display.textWidth("9") + 8);
+
+         int16_t optionX = row0StartX + labelW;
+         keys[keyCount++] = { optionX, optionY, noneW, keyH, KeyAction::OPTION, 0 };
+         optionX += noneW + GAP_X;
+         for (uint8_t i = 1; i <= optionCount; i++)
+         {
+            keys[keyCount++] = { static_cast<int16_t>(optionX + (i - 1) * (optionW + GAP_X)), optionY, optionW, keyH, KeyAction::OPTION, static_cast<char>(i) };
+         }
+      }
 
       int16_t actionX = row0StartX;
       if (allowCancel)
@@ -2847,6 +2883,10 @@ inline String ArduinoWithDisplay::promptTouchText(
       {
          bg = Color::DARKSLATEGRAY;
       }
+      else if (k.action == KeyAction::OPTION)
+      {
+         bg = (option == static_cast<uint8_t>(k.ch)) ? Color::DARKCYAN : Color::DARKSLATEGRAY;
+      }
       else if (k.action == KeyAction::CLEAR)
       {
          bg = Color::DARKSLATEGRAY;
@@ -2892,6 +2932,17 @@ inline String ArduinoWithDisplay::promptTouchText(
       {
          strcpy(labelBuf, "Space");
       }
+      else if (k.action == KeyAction::OPTION)
+      {
+         if (k.ch == 0)
+         {
+            strcpy(labelBuf, "None");
+         }
+         else
+         {
+            labelBuf[0] = '0' + k.ch;
+         }
+      }
       else if (k.action == KeyAction::CANCEL)
       {
          strcpy(labelBuf, cancelLabel);
@@ -2930,6 +2981,13 @@ inline String ArduinoWithDisplay::promptTouchText(
 
    drawTextBox();
    drawAllKeys();
+   if (selectedOption != nullptr)
+   {
+      setTextSize(2);
+      display.setTextColor(static_cast<uint16_t>(Color::LABEL), static_cast<uint16_t>(Color::BLACK));
+      display.setCursor(row0StartX, optionY + (keyH - charH(2)) / 2);
+      display.print(optionLabel);
+   }
    endWrite();
 
    lgfx::touch_point_t tp;
@@ -3173,6 +3231,11 @@ inline String ArduinoWithDisplay::promptTouchText(
             drawAllKeys();
             endWrite();
          }
+         else if (k.action == KeyAction::OPTION)
+         {
+            option = static_cast<uint8_t>(k.ch);
+            drawAllKeys();
+         }
          else if (k.action == KeyAction::CANCEL)
          {
             if (outCancelled != nullptr)
@@ -3188,6 +3251,10 @@ inline String ArduinoWithDisplay::promptTouchText(
             trimmed.trim();
             if (allowEmpty || trimmed.length() > 0)
             {
+               if (selectedOption != nullptr)
+               {
+                  *selectedOption = option;
+               }
                Serial.println(trimmed);
                restoreInitDisplay();
                return trimmed;
@@ -3210,17 +3277,29 @@ inline String ArduinoWithDisplay::promptTouchText(
             trimmed.trim();
             if (trimmed.length() > 0)
             {
+               if (selectedOption != nullptr)
+               {
+                  *selectedOption = option;
+               }
                restoreInitDisplay();
                return trimmed;
             }
          }
          else if (input.length() == 0 && allowEmpty)
          {
+            if (selectedOption != nullptr)
+            {
+               *selectedOption = option;
+            }
             restoreInitDisplay();
             return "";
          }
          else if (input.length() > 0)
          {
+            if (selectedOption != nullptr)
+            {
+               *selectedOption = option;
+            }
             restoreInitDisplay();
             return input;
          }

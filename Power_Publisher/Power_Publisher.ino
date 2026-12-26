@@ -20,7 +20,9 @@
 // calibration). SetConfig ct1 100SC selects a preset by name and applies it immediately.
 // Changing a circuit or device location removes obsolete telemetry topics and registers
 // the current names. Telemetry publishing can be paused and resumed from the main display
-// or via SetConfig telemetry=on|off. The display backlight can also be queried or set
+// or via SetConfig telemetry=on|off. Tap the location to edit it and select an optional
+// display-only unit number (1-6 or None, also configurable via SetConfig unit=1..6|none);
+// the unit does not affect telemetry. The display backlight can also be queried or set
 // remotely via the Wake and Backlight [on|dim|off|0-100] commands.
 //
 // Mux + ESP32-P4 ADC1 + ZMPT101B wiring (Waveshare ESP32-P4 4.3" Touch LCD, 40-pin header):
@@ -74,7 +76,7 @@
 #include "Timer.h"
 #include "WiFiSettings.h"
 
-const auto VERSION = MakeVersion("1.14");
+const auto VERSION = MakeVersion("1.16");
 constexpr auto SKETCH_NAME = "Power_Publisher";
 constexpr auto PREF_NAMESPACE = SKETCH_NAME;
 constexpr auto LEGACY_PREF_NAMESPACE = "ConsMeter";
@@ -95,6 +97,17 @@ constexpr size_t NUM_AMP_OPTIONS = CTCalibration::NUM_CT_TYPES;
 constexpr uint8_t CUSTOM_CT_TYPE_INDEX = 0xFF;
 constexpr uint8_t DEFAULT_CT_TYPE_INDEX = 0; // 20SC
 constexpr float DEFAULT_CT_AMPS = CT_TYPE_TABLE[DEFAULT_CT_TYPE_INDEX].ampsPerVolt;
+
+// Display and listing order of CT_TYPE_TABLE indices (100R after 100SC). Kept separate from
+// CT_TYPE_TABLE so saved NVS preset indices on deployed boards remain valid.
+static_assert(NUM_AMP_OPTIONS == 5, "Update CT_TYPE_LIST_ORDER when NUM_CT_TYPES changes");
+constexpr std::array<size_t, NUM_AMP_OPTIONS> CT_TYPE_LIST_ORDER = {
+   0, // 20SC
+   1, // 30SC
+   3, // 100SC
+   2, // 100R
+   4, // 100NH
+};
 
 constexpr std::array<const char*, NUM_CT_INPUTS> PREF_KEY_CT_LOCATION = {
    "loc1", "loc2",  "loc3",  "loc4",  "loc5",  "loc6",  "loc7",  "loc8",
@@ -129,6 +142,8 @@ constexpr auto PREF_KEY_VOLTAGE_SCALE = "vScale";
 constexpr auto PREF_KEY_BOARD_PHASE_DEG = "phBoard";
 constexpr auto PREF_KEY_BOARD_PHASE_MODE = "phMode";
 constexpr auto PREF_KEY_TELEMETRY_ENABLED = "telEn";
+constexpr auto PREF_KEY_DEVICE_UNIT = "deviceUnit";
+constexpr uint8_t NUM_DEVICE_UNITS = 6;
 
 constexpr uint16_t DISPLAY_UPDATE_INTERVAL_MS = 200; // 5 updates per second
 constexpr uint16_t AUTO_CAL_SAVE_INTERVAL_M = 30;    // Throttle gradual phase-drift NVS saves to 30 minutes
@@ -157,6 +172,7 @@ bool hasPrimaryTelemetryChannel = false;
 size_t primaryTelemetryChannel = 0;
 bool telemetryTopicsResolved = false;
 bool telemetryEnabled = true;
+uint8_t deviceUnit = 0;
 std::array<PowerSensorBase::ChannelConfig, NUM_CT_INPUTS> initialChannelConfig = {
    PowerSensorBase::ChannelConfig{ "1",  DEFAULT_CT_AMPS },
    PowerSensorBase::ChannelConfig{ "2",  DEFAULT_CT_AMPS },
@@ -514,6 +530,12 @@ void loadChannelConfig()
 
    Preferences prefs;
    bool hasPrefs = prefs.begin(PREF_NAMESPACE, true);
+   deviceUnit = hasPrefs ? prefs.getUChar(PREF_KEY_DEVICE_UNIT, 0) : 0;
+   if (deviceUnit > NUM_DEVICE_UNITS)
+   {
+      Serial.println("Invalid saved device unit; using none.");
+      deviceUnit = 0;
+   }
 
    for (size_t i = 0; i < NUM_CT_INPUTS; i++)
    {
@@ -1245,8 +1267,8 @@ void startInteractiveChannelPrompts()
 ///
 /// <summary>
 /// Returns extra configuration text for the GetConfig command reporting vScale, phase
-/// calibration, telemetry state, and an ASCII table of the 16 CT channels (location l#,
-/// preset ct#, amp rating a#, and circuit voltage v#).
+/// calibration, telemetry state, display unit, and an ASCII table of the 16 CT channels
+/// (location l#, preset ct#, amp rating a#, and circuit voltage v#).
 /// </summary>
 /// <returns>Formatted configuration text for GetConfig.</returns>
 ///
@@ -1259,6 +1281,15 @@ std::string getExtraConfigText()
    out.precision(2);
    out << "\nphase=" << powerSensor.phaseShiftDeg() << " deg (" << powerSensor.phaseCalibrationMode() << ")";
    out << "\ntelemetry=" << (telemetryEnabled ? "on" : "off");
+   out << "\nunit=";
+   if (deviceUnit > 0)
+   {
+      out << static_cast<uint16_t>(deviceUnit);
+   }
+   else
+   {
+      out << "none";
+   }
 
    constexpr const char* LOC_HEADER = "Location (l#)";
    constexpr const char* CT_HEADER = "CT (ct#)";
@@ -1309,16 +1340,21 @@ void refreshDisplayAfterImport();
 
 ///
 /// <summary>
-/// Populates Power_Publisher's portable configuration (telemetry toggle plus any
-/// configured/non-default CT channels) into the JSON object returned by ExportConfig.
-/// Hardware-specific vScale and auto-learned phase calibration are intentionally omitted
-/// so a replacement device keeps its own ADC/trim-pot calibration and re-learns phase.
+/// Populates Power_Publisher's portable configuration (telemetry toggle, optional display
+/// unit, and any configured/non-default CT channels) into the JSON object returned by
+/// ExportConfig. Hardware-specific vScale and auto-learned phase calibration are
+/// intentionally omitted so a replacement device keeps its own ADC/trim-pot calibration
+/// and re-learns phase.
 /// </summary>
 /// <param name="out">Target JSON object to populate.</param>
 ///
 void exportExtraConfig(JsonObject out)
 {
    out["telemetry"] = telemetryEnabled ? "on" : "off";
+   if (deviceUnit > 0)
+   {
+      out["unit"] = deviceUnit;
+   }
 
    for (size_t i = 0; i < NUM_CT_INPUTS; i++)
    {
@@ -1425,6 +1461,11 @@ void beforeImportConfig(JsonObjectConst in)
 
    Preferences prefs;
    prefs.begin(PREF_NAMESPACE, false);
+   deviceUnit = 0;
+   if (prefs.isKey(PREF_KEY_DEVICE_UNIT))
+   {
+      prefs.remove(PREF_KEY_DEVICE_UNIT);
+   }
    for (size_t i = 0; i < NUM_CT_INPUTS; i++)
    {
       powerSensor.resetChannelAutoCalibration(i);
@@ -1525,6 +1566,48 @@ void saveTelemetryEnabled(bool enabled)
 
 ///
 /// <summary>
+/// Persists the optional display-only device unit number (0 for none, 1 to NUM_DEVICE_UNITS)
+/// in Preferences.
+/// </summary>
+/// <param name="unit">Unit number (0 for none, 1 to NUM_DEVICE_UNITS).</param>
+/// <returns>True if the setting was persisted; false on Preferences error.</returns>
+///
+bool saveDeviceUnit(uint8_t unit)
+{
+   ASSERT(unit <= NUM_DEVICE_UNITS);
+
+   Preferences prefs;
+   if (!prefs.begin(PREF_NAMESPACE, false))
+   {
+      Serial.println("Failed to open preferences for device unit.");
+      return false;
+   }
+
+   bool saved = true;
+   if (unit == 0)
+   {
+      if (prefs.isKey(PREF_KEY_DEVICE_UNIT))
+      {
+         prefs.remove(PREF_KEY_DEVICE_UNIT);
+      }
+      deviceUnit = 0;
+   }
+   else if (prefs.putUChar(PREF_KEY_DEVICE_UNIT, unit) == 0)
+   {
+      Serial.println("Failed to save device unit.");
+      saved = false;
+   }
+   else
+   {
+      deviceUnit = unit;
+   }
+
+   prefs.end();
+   return saved;
+}
+
+///
+/// <summary>
 /// Persists the ZMPT101B AC voltage calibration scale in Preferences and applies it immediately.
 /// </summary>
 /// <param name="scale">AC line volts per 1.0V RMS at ZMPT101B OUT.</param>
@@ -1550,6 +1633,7 @@ void saveVoltageScale(float scale)
 /// - "vcal" with actual AC line voltage (e.g. "vcal=120.1") or "vscale" with raw V/V scale
 /// - "phase=auto" to clear saved phase/polarity learning and immediately re-learn automatically
 /// - "telemetry=on|off" (or "resume|pause") to resume or pause telemetry publishing
+/// - "unit=1..6|none" to set or clear the display-only unit number
 /// </summary>
 /// <param name="key">Config key passed to SetConfig.</param>
 /// <param name="value">New value string.</param>
@@ -1558,6 +1642,36 @@ void saveVoltageScale(float scale)
 ///
 bool trySetExtraConfig(const std::string& key, const std::string& value, std::string& result)
 {
+   if (strcasecmp(key.c_str(), "unit") == 0)
+   {
+      if (value.empty() || isClearLocationValue(value.c_str()) || value == "0")
+      {
+         if (!saveDeviceUnit(0))
+         {
+            result = "Error: failed to save unit";
+            return true;
+         }
+         result = "unit=none";
+         return true;
+      }
+
+      char* unitEnd = nullptr;
+      long unitVal = std::strtol(value.c_str(), &unitEnd, 10);
+      if (unitEnd == value.c_str() || *unitEnd != '\0' || unitVal < 1 || unitVal > static_cast<long>(NUM_DEVICE_UNITS))
+      {
+         result = "Error: unit must be 1-" + std::to_string(NUM_DEVICE_UNITS) + " or none";
+         return true;
+      }
+
+      if (!saveDeviceUnit(static_cast<uint8_t>(unitVal)))
+      {
+         result = "Error: failed to save unit";
+         return true;
+      }
+      result = "unit=" + std::to_string(unitVal);
+      return true;
+   }
+
    if (strcasecmp(key.c_str(), "telemetry") == 0)
    {
       if (strcasecmp(value.c_str(), "on") == 0 || strcasecmp(value.c_str(), "true") == 0 ||
@@ -1735,13 +1849,13 @@ bool trySetExtraConfig(const std::string& key, const std::string& value, std::st
          }
 
          result = "Error: " + ctKey + " must be a CT preset: ";
-         for (size_t type = 0; type < NUM_AMP_OPTIONS; type++)
+         for (size_t idx = 0; idx < NUM_AMP_OPTIONS; idx++)
          {
-            if (type > 0)
+            if (idx > 0)
             {
                result += ", ";
             }
-            result += CT_TYPE_TABLE[type].displayName;
+            result += CT_TYPE_TABLE[CT_TYPE_LIST_ORDER[idx]].displayName;
          }
          return true;
       }
@@ -1802,6 +1916,7 @@ DisplayValue lineVoltageField(
 float displayedLineVoltage = NAN;
 bool displayedVoltageConnected = false;
 String displayedDeviceLocation;
+uint8_t displayedDeviceUnit = 0;
 Rect16 mainLocationRect;
 Rect16 mainVoltageRect;
 
@@ -1937,10 +2052,17 @@ void drawFooter()
    sketch.arduino.printR(VERSION, Color::LIGHTGRAY);
 
    displayedDeviceLocation = sketch.location();
+   displayedDeviceUnit = deviceUnit;
    const bool hasLocation = displayedDeviceLocation.length() > 0;
    String locLabel = hasLocation ? displayedDeviceLocation : "(set)";
+   String unitLabel;
+   if (deviceUnit > 0)
+   {
+      unitLabel = ": [Unit " + String(deviceUnit) + "]";
+   }
    sketch.arduino.setTextSize(TABLE_TEXT_SIZE);
-   const int16_t maxLocW = screenW - versionW - 12;
+   const int16_t unitW = sketch.arduino.display.textWidth(unitLabel.c_str());
+   const int16_t maxLocW = screenW - versionW - unitW - 12;
    if (maxLocW > 0 && sketch.arduino.display.textWidth(locLabel.c_str()) > maxLocW)
    {
       while (locLabel.length() > 1 && sketch.arduino.display.textWidth((locLabel + "..").c_str()) > maxLocW)
@@ -1952,8 +2074,9 @@ void drawFooter()
 
    sketch.arduino.setCursor(0, screenH - locH);
    sketch.arduino.print(locLabel.c_str(), hasLocation ? Color::CYAN : Color::GRAY);
+   sketch.arduino.print(unitLabel.c_str(), Color::LIGHTGRAY);
 
-   const int16_t locW = sketch.arduino.display.textWidth(locLabel.c_str());
+   const int16_t locW = sketch.arduino.display.textWidth(locLabel.c_str()) + unitW;
    const int16_t tapW = std::min<int16_t>(std::max<int16_t>(locW + 16, 120), screenW - versionW - 8);
    const int16_t tapTop = screenH - footerH - TELEMETRY_BUTTON_GAP;
    mainLocationRect = Rect16(0, tapTop, tapW, screenH - tapTop);
@@ -2004,9 +2127,10 @@ constexpr std::array<size_t, NUM_DISPLAY_AMP_OPTIONS> DISPLAY_CT_TYPE_INDICES = 
    size_t pos = 0;
    for (size_t i = 0; i < NUM_AMP_OPTIONS; i++)
    {
-      if (CT_TYPE_TABLE[i].showInDisplay)
+      const size_t typeIndex = CT_TYPE_LIST_ORDER[i];
+      if (CT_TYPE_TABLE[typeIndex].showInDisplay)
       {
-         indices[pos++] = i;
+         indices[pos++] = typeIndex;
       }
    }
    return indices;
@@ -2293,9 +2417,9 @@ void drawPencilIcon(int16_t cx, int16_t cy, Color color)
 /// Draws a single channel box in the settings 2x8 grid showing the channel number
 /// and configured name. Border and channel number are white when a CT is physically
 /// plugged in, or gray when unplugged, regardless of label assignment. When a channel
-/// is selected (and not armed for swap), trash can (clear) and pencil (edit) icons
-/// are drawn on the right side of the box. When a channel is armed as the swap source,
-/// it is highlighted in orange.
+/// is selected (and not armed for swap), a pencil (edit) icon is drawn on the far left
+/// before the channel label and a trash can (clear) icon is drawn on the far right.
+/// When a channel is armed as the swap source, it is highlighted in orange.
 /// </summary>
 /// <param name="index">Channel index (0 to 15).</param>
 ///
@@ -2303,9 +2427,8 @@ void drawSettingsChannelBox(size_t index)
 {
    constexpr int16_t CH_BOX_PAD_X = 8;
    constexpr int16_t CH_ICON_BTN_WIDTH = 34;
-   constexpr int16_t CH_ICON_BTN_GAP = 4;
-   constexpr int16_t CH_ICON_PAD_RIGHT = 6;
-   constexpr int16_t CH_ICON_TEXT_GAP = 6;
+   constexpr int16_t CH_ICON_PAD_EDGE = 4;
+   constexpr int16_t CH_ICON_TEXT_GAP = 2;
 
    const Rect16& rect = channelBoxRects[index];
    const bool isSwapSource = (index == swapSourceChannel);
@@ -2327,11 +2450,14 @@ void drawSettingsChannelBox(size_t index)
       sketch.arduino.display.drawRoundRect(rect.left() + 1, rect.top() + 1, rect.width - 2, rect.height - 2, SETTINGS_CORNER_RADIUS, static_cast<uint16_t>(border));
    }
 
+   const int16_t textLeft = showActionIcons
+      ? (rect.left() + CH_ICON_PAD_EDGE + CH_ICON_BTN_WIDTH + CH_ICON_TEXT_GAP)
+      : (rect.left() + CH_BOX_PAD_X);
    const int16_t rightReserveW = showActionIcons
-      ? (CH_ICON_PAD_RIGHT + 2 * CH_ICON_BTN_WIDTH + CH_ICON_BTN_GAP + CH_ICON_TEXT_GAP)
+      ? (CH_ICON_PAD_EDGE + CH_ICON_BTN_WIDTH + CH_ICON_TEXT_GAP)
       : CH_BOX_PAD_X;
    const String numStr = (index + 1 < 10) ? (" " + String(index + 1)) : String(index + 1);
-   const int16_t maxTextW = rect.width - CH_BOX_PAD_X - rightReserveW;
+   const int16_t maxTextW = (rect.left() + rect.width) - textLeft - rightReserveW;
    uint8_t textSize = TABLE_TEXT_SIZE;
    String displayName = configured ? String(ctLocations[index]) : String("");
 
@@ -2362,7 +2488,7 @@ void drawSettingsChannelBox(size_t index)
 
    const int16_t textH = sketch.arduino.charH(textSize);
    const int16_t textY = rect.top() + (rect.height - textH) / 2;
-   sketch.arduino.display.setCursor(rect.left() + CH_BOX_PAD_X, textY);
+   sketch.arduino.display.setCursor(textLeft, textY);
    sketch.arduino.display.setTextColor(static_cast<uint16_t>(numColor), static_cast<uint16_t>(bg));
    sketch.arduino.display.print(numStr.c_str());
 
@@ -2375,16 +2501,16 @@ void drawSettingsChannelBox(size_t index)
 
    if (showActionIcons)
    {
-      const int16_t editX = rect.left() + rect.width - CH_ICON_PAD_RIGHT - CH_ICON_BTN_WIDTH;
-      const int16_t trashX = editX - CH_ICON_BTN_GAP - CH_ICON_BTN_WIDTH;
+      const int16_t editX = rect.left() + CH_ICON_PAD_EDGE;
+      const int16_t trashX = rect.left() + rect.width - CH_ICON_PAD_EDGE - CH_ICON_BTN_WIDTH;
       const int16_t iconCy = rect.top() + rect.height / 2;
 
-      selectedTrashIconRect = Rect16(trashX, rect.top(), CH_ICON_BTN_WIDTH, rect.height);
-      selectedEditIconRect = Rect16(editX, rect.top(), CH_ICON_BTN_WIDTH, rect.height);
+      selectedEditIconRect = Rect16(rect.left(), rect.top(), CH_ICON_PAD_EDGE + CH_ICON_BTN_WIDTH, rect.height);
+      selectedTrashIconRect = Rect16(trashX, rect.top(), CH_ICON_BTN_WIDTH + CH_ICON_PAD_EDGE, rect.height);
 
       const Color trashColor = isChannelAtDefaults(index) ? Color::GRAY : Color::WHITE;
-      drawTrashIcon(trashX + CH_ICON_BTN_WIDTH / 2, iconCy, trashColor);
       drawPencilIcon(editX + CH_ICON_BTN_WIDTH / 2, iconCy, Color::WHITE);
+      drawTrashIcon(trashX + CH_ICON_BTN_WIDTH / 2, iconCy, trashColor);
    }
 }
 
@@ -2568,7 +2694,8 @@ void syncLastPhysicalConnected()
 /// - Top row: "Configure" heading.
 /// - Upper portion: 16 channel buttons (2x8 column-major grid: 1-8 left, 9-16 right)
 ///   showing channel numbers and names, with plugged-in CTs shown in white and the
-///   selected channel highlighted with trash can (clear) and pencil (edit) icons on its right.
+///   selected channel highlighted with a pencil (edit) icon on its left and a trash can
+///   (clear) icon on its right.
 /// - Middle portion: the selected channel's CT type preset buttons and 120V/240V circuit
 ///   voltage toggle buttons.
 /// - Lower portion: full-width "OK" button to return to the main power view.
@@ -2696,19 +2823,22 @@ String promptSettingsTouchText(const char* title, const String& initialValue, bo
 
 ///
 /// <summary>
-/// Opens the on-screen touch keyboard to edit the device location, persists the new value,
-/// and refreshes telemetry topics immediately.
+/// Edits the device location and optional display-only unit, persists changes, and refreshes
+/// telemetry topics when the location changes.
 /// </summary>
 ///
 void editDeviceLocationTouch()
 {
    String kbTitle = "Enter Location";
    String initialText = sketch.location();
+   uint8_t selectedUnit = deviceUnit;
 
    while (true)
    {
       bool cancelled = false;
-      String entered = promptSettingsTouchText(kbTitle.c_str(), initialText, false, &cancelled);
+      String entered = sketch.arduino.promptTouchText(
+         kbTitle.c_str(), initialText, SETTINGS_PROMPT_TIMEOUT_M * 60UL * 1000UL,
+         true, false, &cancelled, &selectedUnit, NUM_DEVICE_UNITS, "Unit:");
       if (cancelled)
       {
          return;
@@ -2724,6 +2854,10 @@ void editDeviceLocationTouch()
       {
          sketch.setLocation(entered.c_str());
          refreshTelemetryTopics();
+      }
+      if (selectedUnit != deviceUnit)
+      {
+         saveDeviceUnit(selectedUnit);
       }
       return;
    }
@@ -2869,6 +3003,54 @@ bool isChannelTopicError(TelemetryTopicHandle handle)
           sketch.client()->hasTopicError(handle);
 }
 
+constexpr std::array<Color, NUM_AMP_OPTIONS> CT_TYPE_COLORS = {
+   Color::CYAN,   // 20SC
+   Color::LIME,   // 30SC
+   Color::YELLOW, // 100R
+   Color::ORANGE, // 100SC
+   Color::ORCHID, // 100NH
+};
+
+///
+/// <summary>
+/// Returns the display color for a configured circuit voltage value (120V vs 240V).
+/// </summary>
+/// <param name="volts">Configured circuit voltage (120 or 240).</param>
+/// <returns>Display color for the voltage value.</returns>
+///
+Color colorForVoltage(int volts)
+{
+   return volts >= 240 ? Color::ORANGE : Color::LIME;
+}
+
+///
+/// <summary>
+/// Returns the display color for a CT type label so each CT preset, derived channel,
+/// and custom calibration stands out at a glance.
+/// </summary>
+/// <param name="ctType">CT type label (e.g. "20SC", "100SC", "derived", "custom").</param>
+/// <returns>Display color for the CT type.</returns>
+///
+Color colorForCtType(const char* ctType)
+{
+   ASSERT(ctType != nullptr);
+
+   for (size_t i = 0; i < NUM_AMP_OPTIONS; i++)
+   {
+      if (strcmp(ctType, CT_TYPE_TABLE[i].displayName) == 0)
+      {
+         return CT_TYPE_COLORS[i];
+      }
+   }
+
+   if (strcmp(ctType, "derived") == 0)
+   {
+      return Color::SKYBLUE;
+   }
+
+   return Color::HOTPINK;
+}
+
 ///
 /// <summary>
 /// Prints a single channel row's label and active value column (Watts, Amps, circuit Volts,
@@ -2906,14 +3088,14 @@ void drawChannelValueRow(
 
    if (displayValueMode == DisplayValueMode::VOLTS)
    {
-      Color voltsColor = (physicallyConnected || hasReading) ? Color::VALUE3 : Color::GRAY;
+      Color voltsColor = (physicallyConnected || hasReading) ? colorForVoltage(volts) : Color::GRAY;
       sketch.arduino.printlnR(volts, rowVoltsFormat, voltsColor);
       return;
    }
 
    if (displayValueMode == DisplayValueMode::CT_TYPE)
    {
-      Color ctColor = (physicallyConnected || hasReading) ? Color::ORANGE : Color::GRAY;
+      Color ctColor = (physicallyConnected || hasReading) ? colorForCtType(ctType) : Color::GRAY;
       sketch.arduino.printlnR(rowCtTypeFormat.toString(ctType), ctColor);
       return;
    }
@@ -2980,14 +3162,14 @@ void updateDisplay()
       valueStartY = computeTableStartY();
    }
 
-   if (sketch.location() != displayedDeviceLocation)
+   if (sketch.location() != displayedDeviceLocation || deviceUnit != displayedDeviceUnit)
    {
       drawFooter();
    }
 
    drawMainLineVoltage();
 
-   sketch.arduino.setCursorY(valueStartY);
+   sketch.arduino.setCursor(0, valueStartY);
    sketch.arduino.setTextSize(TABLE_TEXT_SIZE);
 
    for (size_t i = 0; i < NUM_CT_INPUTS; i++)
