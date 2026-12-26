@@ -3,25 +3,23 @@
 //
 // Subscribes to live solar production and home power consumption telemetry published by
 // the Power Hub (structured Bragg/Power topics for Solar, Total, and HVAC across Power,
-// DailyEnergy, and YesterdayEnergy quantities, plus dynamically tracked Power and
-// DailyEnergy circuit topics carrying the "powerhub:shown" tag and circuit YesterdayEnergy
-// topics while the Details view is active) over a WebSocket connection and renders a
+// DailyEnergy, and YesterdayEnergy quantities, plus dynamically tracked DailyEnergy
+// circuit topics carrying the "powerhub:shown" tag and circuit YesterdayEnergy topics
+// while the Details view is active) over a WebSocket connection and renders a
 // dual-section live and daily view.
 //
 // The screen is divided vertically into two independently tappable sections under the
 // "Power" title (tapping the heading toggles between this dual-section view and a
-// full-screen Details bar view showing Solar, Total, and HVAC pinned at the top followed
-// by a gap and a vertically scrollable, globally sorted list of all active individual
-// circuits formatted as "Item (Location)" (main name in white, parenthesized location in
-// gray) with bracketed yesterday-at-current-time readouts in Today mode; dragging
-// Today mode; dragging vertically scrolls the list while tapping the Details bars/labels
-// toggles between Today daily energy and live Now power; a left arrow in the Details heading
-// indicates the way back, and both headers right-align the active net value (colored
-// green for net production or orange for net usage, alongside yesterday's net value in
-// gray when showing Today); the upper-right Settings gear icon on touch displays
-// configures the $/kWh electricity rate; tapping the values column of any bar chart
-// switches units, cycling kWh -> $ -> % of Total or kW -> $/hr -> % of Total in Details),
-// with the selected mode, units, and rate persisted in Preferences:
+// full-screen Details Today bar view showing Solar, Total, and HVAC pinned at the top
+// followed by a gap and a vertically scrollable list of all active individual circuits
+// sorted by daily kWh and formatted as "Item (Location)" (main name in white,
+// parenthesized location in gray) with bracketed yesterday-at-current-time readouts;
+// dragging vertically scrolls the list; a left arrow in the Details heading indicates the
+// way back, and both headers right-align today's net value colored green for net
+// production or orange for net usage alongside yesterday's net value in gray; the
+// upper-right Settings gear icon on touch displays configures the $/kWh electricity rate;
+// tapping the values column of any bar chart switches units, cycling kWh -> $ -> % of
+// Total in Details), with the selected mode, units, and rate persisted in Preferences:
 // - Top (kW or $/hr, tap to toggle between 2 views):
 //   1. Now Bars: Three 0-20 kW horizontal bars showing live power for Solar, Total, and
 //      HVAC, followed by a center-zero (-20 to +20 kW) horizontal Net bar (orange left,
@@ -96,7 +94,6 @@ constexpr auto TODAY_CHART_BINS_PREF_KEY = "todayKwBins";
 constexpr auto LEGACY_TODAY_CHART_BINS_PREF_KEY = "todayBins";
 constexpr auto NOW_VIEW_PREF_KEY = "nowView";
 constexpr auto EXPANDED_VIEW_PREF_KEY = "expandedView";
-constexpr auto EXPANDED_METRIC_PREF_KEY = "expMetric";
 constexpr auto UNIT_PREF_KEY = "unit";
 constexpr auto EXPANDED_UNIT_PREF_KEY = "expUnit";
 constexpr auto RATE_PREF_KEY = "rate";
@@ -124,7 +121,6 @@ constexpr float MAX_RATE_PER_KWH = 99.99f;
 // ----------- Display Configuration
 constexpr auto MAIN_TITLE_TEXT = "Power";
 constexpr auto DETAILS_TODAY_TITLE_TEXT = "Today";
-constexpr auto DETAILS_NOW_TITLE_TEXT = "Now";
 constexpr auto NOW_POWER_SECTION_TEXT = "Rate (kW)";
 constexpr auto TODAY_POWER_SECTION_TEXT = "Today (kW)";
 constexpr auto TODAY_ENERGY_SECTION_TEXT = "Today (kWh)";
@@ -240,17 +236,6 @@ constexpr uint8_t NUM_EXPANDED_UNITS = 3;
 
 ///
 /// <summary>
-/// Metric modes for the expanded Details bar view (Today daily energy vs. live Power).
-/// </summary>
-///
-enum class ExpandedMetric : uint8_t
-{
-   TODAY = 0,
-   NOW = 1,
-};
-
-///
-/// <summary>
 /// Holds the latest solar production, whole-home consumption, and HVAC power and daily
 /// energy readings received from telemetry.
 /// </summary>
@@ -302,8 +287,8 @@ struct SolarReadings
 ///
 /// <summary>
 /// Represents a dynamically tracked circuit received via the PowerHub "powerhub:shown"
-/// tag filter, holding its building location, circuit name, and latest scaled reading
-/// (kW for live Power topics, or kWh for DailyEnergy topics).
+/// tag filter or YesterdayEnergy subscription, holding its building location, circuit
+/// name, and latest daily energy reading in kWh.
 /// </summary>
 ///
 struct TrackedCircuit
@@ -317,19 +302,16 @@ SolarReadings latestReadings;
 float netPowerKw = NAN;
 float netEnergyKwh = NAN;
 float netYesterdayEnergyKwh = NAN;
-std::map<std::string, TrackedCircuit> powerCircuits;
 std::map<std::string, TrackedCircuit> dailyCircuits;
 std::map<std::string, TrackedCircuit> yesterdayCircuits;
 bool readingsDirty = false;
 TopViewMode topViewMode = TopViewMode::BARS;
 bool showingExpandedToday = false;
-ExpandedMetric expandedMetric = ExpandedMetric::TODAY;
 DisplayUnit displayUnit = DisplayUnit::KW;
 ExpandedUnit expandedUnit = ExpandedUnit::KWH;
 DisplayUnit appliedMainUnit = DisplayUnit::KW;
 bool mainFormatsApplied = false;
 ExpandedUnit appliedExpandedUnit = ExpandedUnit::KWH;
-ExpandedMetric appliedExpandedMetric = ExpandedMetric::TODAY;
 bool expandedFormatsApplied = false;
 float activeEnergyBarMax = DEFAULT_MAX_ENERGY_KWH;
 float appliedExpandedEnergyBarMax = DEFAULT_MAX_ENERGY_KWH;
@@ -343,9 +325,9 @@ void onTelemetryTopicRemoved(const std::string& topic);
 
 ///
 /// <summary>
-/// Builds the structured telemetry metadata filters matching the active view, adding
-/// Power and DailyEnergy filters tagged "powerhub:shown" plus YesterdayEnergy only
-/// while the expanded Details view is displayed.
+/// Builds the structured telemetry metadata filters matching the active view, adding the
+/// DailyEnergy filter tagged "powerhub:shown" plus YesterdayEnergy only while the
+/// expanded Details view is displayed.
 /// </summary>
 /// <returns>Metadata filters for the active telemetry subscription.</returns>
 ///
@@ -358,12 +340,6 @@ std::vector<TelemetryTopicFilter> buildTelemetryFilters()
    };
    if (showingExpandedToday)
    {
-      filters.push_back({
-         .site = POWER_SITE,
-         .group = TelemetryGroups::POWER,
-         .quantity = TelemetryQuantities::POWER,
-         .tag = POWERHUB_SHOWN_TAG,
-      });
       filters.push_back({
          .site = POWER_SITE,
          .group = TelemetryGroups::POWER,
@@ -403,8 +379,9 @@ public:
 
    ///
    /// <summary>
-   /// Updates the client's subscribed metadata filters to match the active view, adding
-   /// "powerhub:shown" Power and DailyEnergy filters only while the Details view is active.
+   /// Updates the client's subscribed metadata filters to match the active view, adding the
+   /// "powerhub:shown" DailyEnergy and YesterdayEnergy filters only while the Details view
+   /// is active.
    /// </summary>
    /// <param name="client">Active telemetry subscriber client.</param>
    ///
@@ -441,7 +418,6 @@ public:
    {
       TelemetryViewerEventHandler::onConnected();
       configure(sketch.getClient());
-      powerCircuits.clear();
       dailyCircuits.clear();
       yesterdayCircuits.clear();
       readingsDirty = true;
@@ -573,23 +549,12 @@ struct MultiBarLayout
 struct ExpandedBarLayout
 {
    std::array<HorizontalBar*, NUM_EXPANDED_BARS> bars = {};
-   std::array<int16_t, NUM_EXPANDED_BARS> barBandY = {};
    std::array<int16_t, NUM_EXPANDED_BARS> barTextY = {};
    std::array<std::string, NUM_EXPANDED_BARS> drawnLabels = {};
    int16_t labelLeftX = 0;
    int16_t labelWidth = 0;
    uint8_t maxLabelChars = EXPANDED_LABEL_CHARS_LARGE;
-   int16_t barLeftX = 0;
-   int16_t barWidth = 0;
-   int16_t todayBarWidth = 0;
-   int16_t nowBarWidth = 0;
-   int16_t mainBandHeight = 0;
-   int16_t mainBarHeight = 0;
-   int16_t subBandHeight = 0;
-   int16_t subBarHeight = 0;
    int16_t valuesLeftX = 0;
-   int16_t todayValuesLeftX = 0;
-   int16_t nowValuesLeftX = 0;
    int16_t contentRightX = 0;
    int16_t rowStepPx = 0;
    int16_t scrollbarX = 0;
@@ -604,7 +569,7 @@ struct ExpandedBarLayout
 ///
 /// <summary>
 /// Tracks touch-down and vertical drag scrolling state for the full-screen Details view
-/// so vertical drags scroll the circuit list while short taps toggle Today/Now or units.
+/// so vertical drags scroll the circuit list while short taps on the values column cycle units.
 /// </summary>
 ///
 struct ExpandedTouchState
@@ -921,49 +886,23 @@ void drawTitleNet()
    const bool useCost = showingExpandedToday
       ? (expandedUnit != ExpandedUnit::KWH)
       : (displayUnit == DisplayUnit::COST);
-   const bool showLiveNet = showingExpandedToday && (expandedMetric == ExpandedMetric::NOW);
 
-   std::string todayText;
-   std::string yesterdayText;
-   Color todayColor = Color::GRAY;
+   float todayNet = computeTodayNet(useCost);
+   float yesterdayNet = computeYesterdayNet(useCost);
 
-   if (showLiveNet)
+   std::string todayText = formatTitleValue(todayNet, useCost);
+   if (!useCost)
    {
-      float liveNet = std::isnan(netPowerKw) ? NAN : (useCost ? (netPowerKw * ratePerKwh) : netPowerKw);
-      todayText = formatTitleValue(liveNet, useCost);
-      if (useCost)
-      {
-         if (!std::isnan(liveNet))
-         {
-            todayText += "/hr";
-         }
-      }
-      else
-      {
-         todayText += " kW";
-      }
-      todayColor = std::isnan(liveNet)
-         ? Color::GRAY
-         : getNetValueColor(liveNet, useCost);
+      todayText += " kWh";
    }
-   else
+   Color todayColor = std::isnan(todayNet)
+      ? Color::GRAY
+      : getNetValueColor(todayNet, useCost);
+
+   std::string yesterdayText;
+   if (!std::isnan(yesterdayNet))
    {
-      float todayNet = computeTodayNet(useCost);
-      float yesterdayNet = computeYesterdayNet(useCost);
-
-      todayText = formatTitleValue(todayNet, useCost);
-      if (!useCost)
-      {
-         todayText += " kWh";
-      }
-      todayColor = std::isnan(todayNet)
-         ? Color::GRAY
-         : getNetValueColor(todayNet, useCost);
-
-      if (!std::isnan(yesterdayNet))
-      {
-         yesterdayText = "[" + formatTitleValue(yesterdayNet, useCost) + "]";
-      }
+      yesterdayText = "[" + formatTitleValue(yesterdayNet, useCost) + "]";
    }
 
    // Reference width for "$99.99 [$99.99]" / "99.9 kWh [99.9]" (15 chars) keeps font size steady.
@@ -1310,17 +1249,14 @@ void updateEnergyBarScale(float extraMaxValue = 0.0f)
       todayMultiBar.netBar->setRange(netRange);
    }
 
-   if (expandedMetric == ExpandedMetric::TODAY)
+   for (uint8_t i = 0; i < NUM_EXPANDED_BARS; i++)
    {
-      for (uint8_t i = 0; i < NUM_EXPANDED_BARS; i++)
+      if (expandedBarLayout.bars[i] != nullptr)
       {
-         if (expandedBarLayout.bars[i] != nullptr)
-         {
-            expandedBarLayout.bars[i]->setRange(componentRange);
-         }
+         expandedBarLayout.bars[i]->setRange(componentRange);
       }
-      appliedExpandedEnergyBarMax = activeEnergyBarMax;
    }
+   appliedExpandedEnergyBarMax = activeEnergyBarMax;
 }
 
 ///
@@ -1534,11 +1470,11 @@ float findYesterdayCircuitKwh(const std::string& location, const std::string& it
 
 ///
 /// <summary>
-/// Updates and renders all 14 rows of the full-screen Details bar chart: Solar, Total,
-/// and HVAC pinned at the top, followed by a scrollable, globally sorted list of all
-/// active individual circuits formatted as "Item (Location)" (main name in white,
-/// parenthesized location in gray) for either Today (DailyEnergy, with bracketed
-/// yesterday-at-current-time values) or live Now (Power).
+/// Updates and renders all 14 rows of the full-screen Details Today bar chart: Solar,
+/// Total, and HVAC pinned at the top, followed by a scrollable list of all active
+/// individual circuits sorted descending by daily kWh and formatted as "Item (Location)"
+/// (main name in white, parenthesized location in gray) with bracketed
+/// yesterday-at-current-time values.
 /// </summary>
 ///
 void drawExpandedTodayDynamic()
@@ -1551,14 +1487,12 @@ void drawExpandedTodayDynamic()
       Color color = EXPANDED_SUB_COLOR;
    };
 
-   const bool isNow = (expandedMetric == ExpandedMetric::NOW);
-   const bool drawYesterday = !isNow && expandedBarLayout.showYesterday;
-   const std::map<std::string, TrackedCircuit>& activeCircuits = isNow ? powerCircuits : dailyCircuits;
+   const bool drawYesterday = expandedBarLayout.showYesterday;
 
    std::vector<ExpandedRowEntry> candidates;
-   candidates.reserve(activeCircuits.size());
+   candidates.reserve(dailyCircuits.size());
 
-   for (const auto& kv : activeCircuits)
+   for (const auto& kv : dailyCircuits)
    {
       const TrackedCircuit& circuit = kv.second;
       if (circuit.item.empty() || !std::isfinite(circuit.value))
@@ -1594,19 +1528,19 @@ void drawExpandedTodayDynamic()
    std::array<ExpandedRowEntry, NUM_EXPANDED_BARS> rows;
    rows[EXPANDED_SOLAR_ROW] = {
       SOLAR_ITEM,
-      isNow ? latestReadings.productionKw : latestReadings.productionTodayKwh,
+      latestReadings.productionTodayKwh,
       latestReadings.productionYesterdayKwh,
       SOLAR_COLOR
    };
    rows[EXPANDED_TOTAL_ROW] = {
       TOTAL_ITEM,
-      isNow ? latestReadings.consumptionKw : latestReadings.consumptionTodayKwh,
+      latestReadings.consumptionTodayKwh,
       latestReadings.consumptionYesterdayKwh,
       BLUE_TEXT_COLOR
    };
    rows[EXPANDED_HVAC_ROW] = {
       HVAC_ITEM,
-      isNow ? latestReadings.hvacKw : latestReadings.hvacTodayKwh,
+      latestReadings.hvacTodayKwh,
       latestReadings.hvacYesterdayKwh,
       BLUE_TEXT_COLOR
    };
@@ -1626,25 +1560,22 @@ void drawExpandedTodayDynamic()
       rows[EXPANDED_DYNAMIC_START + i] = candidates[expandedScrollOffset + i];
    }
 
-   if (!isNow)
+   float maxRowValue = 0.0f;
+   for (uint8_t i = 0; i < EXPANDED_DYNAMIC_START; i++)
    {
-      float maxRowValue = 0.0f;
-      for (uint8_t i = 0; i < EXPANDED_DYNAMIC_START; i++)
+      if (std::isfinite(rows[i].value) && rows[i].value > maxRowValue)
       {
-         if (std::isfinite(rows[i].value) && rows[i].value > maxRowValue)
-         {
-            maxRowValue = rows[i].value;
-         }
+         maxRowValue = rows[i].value;
       }
-      for (const ExpandedRowEntry& candidate : candidates)
-      {
-         if (std::isfinite(candidate.value) && candidate.value > maxRowValue)
-         {
-            maxRowValue = candidate.value;
-         }
-      }
-      updateEnergyBarScale(maxRowValue);
    }
+   for (const ExpandedRowEntry& candidate : candidates)
+   {
+      if (std::isfinite(candidate.value) && candidate.value > maxRowValue)
+      {
+         maxRowValue = candidate.value;
+      }
+   }
+   updateEnergyBarScale(maxRowValue);
 
    float totalValue = rows[EXPANDED_TOTAL_ROW].value;
    float yesterdayTotalKwh = latestReadings.consumptionYesterdayKwh;
@@ -1813,9 +1744,6 @@ void initExpandedBarLayout(
    layout->labelLeftX = sectionRect.x;
    layout->labelWidth = static_cast<int16_t>(layout->maxLabelChars) * charWidth;
 
-   size_t maxNowFormatChars = max(
-      max(Format("##.# kW").length(), Format("$##.##/hr").length()),
-      Format("###.#%").length());
    size_t maxTodayOnlyFormatChars = max(
       max(Format("###.# kWh").length(), Format("$###.##").length()),
       Format("###.#%").length());
@@ -1825,27 +1753,18 @@ void initExpandedBarLayout(
 
    int16_t contentRightX = displayWidth - EXPANDED_SCROLLBAR_WIDTH_PX - EXPANDED_SCROLLBAR_GAP_PX;
    int16_t barLeftX = layout->labelLeftX + layout->labelWidth + EXPANDED_LABEL_GAP_PX;
-   int16_t nowBarRightX = contentRightX - static_cast<int16_t>(maxNowFormatChars) * charWidth - CHART_LABEL_GAP_PX;
-   int16_t nowBarWidth = max<int16_t>(16, nowBarRightX - barLeftX);
 
    int16_t maxTodayWithYestWidth = static_cast<int16_t>(max(max(todayKwhTotalChars, todayCostTotalChars), todayPctTotalChars)) * charWidth;
    int16_t todayBarRightWithYest = contentRightX - maxTodayWithYestWidth - CHART_LABEL_GAP_PX;
    layout->showYesterday = (todayBarRightWithYest - barLeftX) >= MULTI_BAR_MIN_YESTERDAY_BAR_WIDTH_PX;
-   int16_t todayBarRightX = layout->showYesterday
+   int16_t barRightX = layout->showYesterday
       ? todayBarRightWithYest
       : (contentRightX - static_cast<int16_t>(maxTodayOnlyFormatChars) * charWidth - CHART_LABEL_GAP_PX);
-   int16_t todayBarWidth = max<int16_t>(16, todayBarRightX - barLeftX);
+   int16_t barWidth = max<int16_t>(16, barRightX - barLeftX);
 
-   layout->barLeftX = barLeftX;
-   layout->todayBarWidth = todayBarWidth;
-   layout->nowBarWidth = nowBarWidth;
-   layout->todayValuesLeftX = todayBarRightX;
-   layout->nowValuesLeftX = nowBarRightX;
-   layout->barWidth = todayBarWidth;
-   layout->valuesLeftX = todayBarRightX;
+   layout->valuesLeftX = barRightX;
    layout->contentRightX = contentRightX;
    layout->scrollbarX = displayWidth - EXPANDED_SCROLLBAR_WIDTH_PX;
-   int16_t barWidth = todayBarWidth;
 
    constexpr uint8_t NUM_MAIN_ROWS = NUM_EXPANDED_FIXED_ROWS;
    constexpr uint8_t NUM_DYNAMIC_ROWS = NUM_EXPANDED_BARS - NUM_EXPANDED_FIXED_ROWS;
@@ -1874,13 +1793,10 @@ void initExpandedBarLayout(
 
    int16_t mainBarHeight = min<int16_t>(mainBandHeight, isLargeDisplay ? MULTI_BAR_MAX_HEIGHT_LARGE_PX : rowHeight);
    int16_t subBarHeight = max<int16_t>(4, static_cast<int16_t>(std::lround(min(subBandHeight, mainBarHeight) * EXPANDED_SUB_HEIGHT_RATIO)));
-   layout->mainBandHeight = mainBandHeight;
-   layout->mainBarHeight = mainBarHeight;
-   layout->subBandHeight = subBandHeight;
-   layout->subBarHeight = subBarHeight;
 
    int16_t totalRowsHeight = NUM_MAIN_ROWS * mainBandHeight + NUM_DYNAMIC_ROWS * subBandHeight + totalGapHeight;
    int16_t bandY = sectionRect.y + max<int16_t>(0, (sectionRect.height - totalRowsHeight) / 2);
+   std::array<int16_t, NUM_EXPANDED_BARS> barBandY = {};
 
    RangeF energyRange(0.0f, activeEnergyBarMax);
    for (uint8_t i = 0; i < NUM_EXPANDED_BARS; i++)
@@ -1899,7 +1815,7 @@ void initExpandedBarLayout(
          : ((i == EXPANDED_TOTAL_ROW) ? TOTAL_COLOR
             : (fixedRow ? HVAC_COLOR : EXPANDED_SUB_COLOR));
 
-      layout->barBandY[i] = bandY;
+      barBandY[i] = bandY;
       layout->barTextY[i] = textY;
       (*values)[i].setPosition(contentRightX, textY);
       layout->bars[i] = new HorizontalBar(
@@ -1912,11 +1828,11 @@ void initExpandedBarLayout(
    }
 
    layout->rowStepPx = subBandHeight + barGap;
-   layout->scrollbarTopY = layout->barBandY[EXPANDED_DYNAMIC_START];
-   layout->scrollbarHeight = (layout->barBandY[NUM_EXPANDED_BARS - 1] + subBandHeight) - layout->scrollbarTopY;
+   layout->scrollbarTopY = barBandY[EXPANDED_DYNAMIC_START];
+   layout->scrollbarHeight = (barBandY[NUM_EXPANDED_BARS - 1] + subBandHeight) - layout->scrollbarTopY;
 
-   int16_t gapTop = layout->barBandY[EXPANDED_DYNAMIC_START - 1] + mainBandHeight;
-   int16_t gapBottom = layout->barBandY[EXPANDED_DYNAMIC_START];
+   int16_t gapTop = barBandY[EXPANDED_DYNAMIC_START - 1] + mainBandHeight;
+   int16_t gapBottom = barBandY[EXPANDED_DYNAMIC_START];
    layout->groupDividerY = (gapBottom - gapTop >= 3)
       ? static_cast<int16_t>((gapTop + gapBottom - 1) / 2)
       : -1;
@@ -1994,9 +1910,8 @@ void initLayout()
    int16_t titlePadX = headingCharW / 2;
    int16_t detailsArrowEndX = 2 + titleHeight * 9 / 16;
    int16_t detailsTitleX = detailsArrowEndX + titlePadX;
-   size_t maxDetailsTitleChars = max(strlen(DETAILS_TODAY_TITLE_TEXT), strlen(DETAILS_NOW_TITLE_TEXT));
    titleNet.mainLeftX = static_cast<int16_t>(strlen(MAIN_TITLE_TEXT)) * headingCharW + titlePadX;
-   titleNet.detailsLeftX = detailsTitleX + static_cast<int16_t>(maxDetailsTitleChars) * headingCharW + titlePadX;
+   titleNet.detailsLeftX = detailsTitleX + static_cast<int16_t>(strlen(DETAILS_TODAY_TITLE_TEXT)) * headingCharW + titlePadX;
 #ifdef ARDUINO_TOUCH_SUPPORTED
    int16_t baseGearRadius = min<int16_t>(14, max<int16_t>(10, static_cast<int16_t>((titleHeight - 2 * GEAR_MARGIN_PX) / 2)));
    gearRadius = max<int16_t>(9, static_cast<int16_t>(std::lround(baseGearRadius * 0.9f)));
@@ -2107,30 +2022,20 @@ void applyMainUnitFormats()
 ///
 /// <summary>
 /// Updates the expanded Details view DisplayValue formats, alignment positions, and bar
-/// value ranges to match the currently selected expandedMetric (Today vs. Now) and
-/// expandedUnit (kWh/kW, $/$/hr, or % of Total).
+/// value ranges to match the currently selected expandedUnit (kWh, $, or % of Total).
 /// </summary>
 ///
 void applyExpandedUnitFormats()
 {
    int16_t contentRightX = expandedBarLayout.contentRightX;
    int16_t charWidth = sketch.arduino.charW(TABLE_TEXT_SIZE);
-   const bool isNow = (expandedMetric == ExpandedMetric::NOW);
-   const bool showYesterday = !isNow && expandedBarLayout.showYesterday;
-   const bool rangeChanged = !expandedFormatsApplied ||
-      appliedExpandedMetric != expandedMetric ||
-      (!isNow && appliedExpandedEnergyBarMax != activeEnergyBarMax);
-   const RangeF barRange = isNow ? RangeF(0.0f, MAX_POWER_KW) : RangeF(0.0f, activeEnergyBarMax);
-
-   int16_t targetBarWidth = isNow ? expandedBarLayout.nowBarWidth : expandedBarLayout.todayBarWidth;
-   expandedBarLayout.barWidth = targetBarWidth;
-   expandedBarLayout.valuesLeftX = isNow ? expandedBarLayout.nowValuesLeftX : expandedBarLayout.todayValuesLeftX;
+   const bool showYesterday = expandedBarLayout.showYesterday;
+   const bool rangeChanged = !expandedFormatsApplied || appliedExpandedEnergyBarMax != activeEnergyBarMax;
+   const RangeF barRange(0.0f, activeEnergyBarMax);
 
    const Format expandedFormat = (expandedUnit == ExpandedUnit::PERCENT)
       ? Format("###.#%")
-      : (isNow
-         ? ((expandedUnit == ExpandedUnit::COST) ? Format("$##.##/hr") : Format("##.# kW"))
-         : ((expandedUnit == ExpandedUnit::COST) ? Format("$###.##") : Format("###.# kWh")));
+      : ((expandedUnit == ExpandedUnit::COST) ? Format("$###.##") : Format("###.# kWh"));
 
    const size_t yestChars = (expandedUnit == ExpandedUnit::COST)
       ? YESTERDAY_COST_CHARS
@@ -2143,11 +2048,6 @@ void applyExpandedUnitFormats()
    {
       if (rangeChanged && expandedBarLayout.bars[i] != nullptr)
       {
-         bool fixedRow = (i < EXPANDED_DYNAMIC_START);
-         int16_t rowBandHeight = fixedRow ? expandedBarLayout.mainBandHeight : expandedBarLayout.subBandHeight;
-         int16_t rowBarHeight = fixedRow ? expandedBarLayout.mainBarHeight : expandedBarLayout.subBarHeight;
-         int16_t barY = expandedBarLayout.barBandY[i] + (rowBandHeight - rowBarHeight) / 2;
-         expandedBarLayout.bars[i]->setRect(Rect16(expandedBarLayout.barLeftX, barY, targetBarWidth, rowBarHeight));
          expandedBarLayout.bars[i]->setRange(barRange);
       }
       expandedBarValues[i].setFormat(expandedFormat);
@@ -2160,11 +2060,7 @@ void applyExpandedUnitFormats()
    }
 
    appliedExpandedUnit = expandedUnit;
-   appliedExpandedMetric = expandedMetric;
-   if (!isNow)
-   {
-      appliedExpandedEnergyBarMax = activeEnergyBarMax;
-   }
+   appliedExpandedEnergyBarMax = activeEnergyBarMax;
    expandedFormatsApplied = true;
 }
 
@@ -2369,7 +2265,6 @@ void loadViewPreferences()
    {
       uint8_t savedTop = sketch.arduino.preferences.getUChar(NOW_VIEW_PREF_KEY, 0);
       bool savedExpanded = sketch.arduino.preferences.getBool(EXPANDED_VIEW_PREF_KEY, false);
-      uint8_t savedExpMetric = sketch.arduino.preferences.getUChar(EXPANDED_METRIC_PREF_KEY, static_cast<uint8_t>(ExpandedMetric::TODAY));
       uint8_t savedUnit = sketch.arduino.preferences.getUChar(UNIT_PREF_KEY, static_cast<uint8_t>(DisplayUnit::KW));
       uint8_t defaultExpUnit = (savedUnit == static_cast<uint8_t>(DisplayUnit::COST))
          ? static_cast<uint8_t>(ExpandedUnit::COST)
@@ -2382,9 +2277,6 @@ void loadViewPreferences()
          ? TopViewMode::TODAY_HISTORY
          : TopViewMode::BARS;
       showingExpandedToday = savedExpanded;
-      expandedMetric = (savedExpMetric == static_cast<uint8_t>(ExpandedMetric::NOW))
-         ? ExpandedMetric::NOW
-         : ExpandedMetric::TODAY;
       displayUnit = (savedUnit == static_cast<uint8_t>(DisplayUnit::COST))
          ? DisplayUnit::COST
          : DisplayUnit::KW;
@@ -2399,7 +2291,7 @@ void loadViewPreferences()
 
 ///
 /// <summary>
-/// Persists the current top view mode, expanded view toggle and metric, display units, and electricity rate to Preferences.
+/// Persists the current top view mode, expanded view toggle, display units, and electricity rate to Preferences.
 /// </summary>
 ///
 void saveViewPreferences()
@@ -2407,7 +2299,6 @@ void saveViewPreferences()
    sketch.arduino.preferences.begin(PREFERENCES_NAMESPACE, false);
    sketch.arduino.preferences.putUChar(NOW_VIEW_PREF_KEY, static_cast<uint8_t>(topViewMode));
    sketch.arduino.preferences.putBool(EXPANDED_VIEW_PREF_KEY, showingExpandedToday);
-   sketch.arduino.preferences.putUChar(EXPANDED_METRIC_PREF_KEY, static_cast<uint8_t>(expandedMetric));
    sketch.arduino.preferences.putUChar(UNIT_PREF_KEY, static_cast<uint8_t>(displayUnit));
    sketch.arduino.preferences.putUChar(EXPANDED_UNIT_PREF_KEY, static_cast<uint8_t>(expandedUnit));
    sketch.arduino.preferences.putFloat(RATE_PREF_KEY, ratePerKwh);
@@ -3023,7 +2914,7 @@ void renderExpandedTodayView(bool clearArea)
 void clearExpandedBarValueOverhang(int16_t rowHeight)
 {
    int16_t contentRightX = expandedBarLayout.contentRightX;
-   const bool showYesterday = (expandedMetric == ExpandedMetric::TODAY) && expandedBarLayout.showYesterday;
+   const bool showYesterday = expandedBarLayout.showYesterday;
    for (uint8_t i = 0; i < NUM_EXPANDED_BARS; i++)
    {
       int16_t clearWidth = showYesterday
@@ -3248,9 +3139,7 @@ void drawTitle(bool clearArea)
 
       titleX = arrowEndX + sketch.arduino.charW(HEADING_TEXT_SIZE) / 2;
    }
-   const char* titleText = showingExpandedToday
-      ? ((expandedMetric == ExpandedMetric::NOW) ? DETAILS_NOW_TITLE_TEXT : DETAILS_TODAY_TITLE_TEXT)
-      : MAIN_TITLE_TEXT;
+   const char* titleText = showingExpandedToday ? DETAILS_TODAY_TITLE_TEXT : MAIN_TITLE_TEXT;
    sketch.arduino.setCursor(titleX, 0);
    sketch.arduino.println(titleText, Color::HEADING);
 
@@ -3310,15 +3199,13 @@ void toggleExpandedTodayView()
    expandedScrollOffset = 0;
    expandedMaxScrollOffset = 0;
    saveViewPreferences();
-   powerCircuits.clear();
    dailyCircuits.clear();
    yesterdayCircuits.clear();
    if (showingExpandedToday)
    {
       if (!expandedFormatsApplied ||
           appliedExpandedUnit != expandedUnit ||
-          appliedExpandedMetric != expandedMetric ||
-          (expandedMetric == ExpandedMetric::TODAY && appliedExpandedEnergyBarMax != activeEnergyBarMax))
+          appliedExpandedEnergyBarMax != activeEnergyBarMax)
       {
          applyExpandedUnitFormats();
       }
@@ -3509,23 +3396,9 @@ void handleTouch()
       expandedTouch.dragging = false;
       expandedTouch.tapEligible = false;
 
-      if (shouldTap)
+      if (shouldTap && tapPt.x >= expandedBarLayout.valuesLeftX)
       {
-         if (tapPt.x >= expandedBarLayout.valuesLeftX)
-         {
-            toggleDisplayUnit();
-         }
-         else
-         {
-            expandedMetric = (expandedMetric == ExpandedMetric::TODAY)
-               ? ExpandedMetric::NOW
-               : ExpandedMetric::TODAY;
-            expandedScrollOffset = 0;
-            saveViewPreferences();
-            applyExpandedUnitFormats();
-            drawTitle(true);
-            renderExpandedTodayView(true);
-         }
+         toggleDisplayUnit();
       }
    }
 
@@ -3535,9 +3408,9 @@ void handleTouch()
 ///
 /// <summary>
 /// Tracks or updates PowerHub circuits dynamically whenever TelemetryServer delivers a
-/// topic metadata frame, adding topics carrying the "powerhub:shown" tag for live Power
-/// or DailyEnergy, tracking per-circuit YesterdayEnergy topics, and removing any topic
-/// whose tag was cleared.
+/// topic metadata frame, adding DailyEnergy topics carrying the "powerhub:shown" tag,
+/// tracking per-circuit YesterdayEnergy topics, and removing any topic whose tag was
+/// cleared.
 /// </summary>
 /// <param name="topic">Canonical slash-delimited telemetry topic name.</param>
 /// <param name="metadata">Structured topic metadata including location, item, quantity, and tags.</param>
@@ -3549,10 +3422,9 @@ void onTelemetryTopic(const std::string& topic, const TelemetryTopicMetadata& me
       return;
    }
 
-   bool isPower = equalsIgnoreCase(metadata.quantity, TelemetryQuantities::POWER);
    bool isDaily = equalsIgnoreCase(metadata.quantity, TelemetryQuantities::DAILY_ENERGY);
    bool isYesterday = equalsIgnoreCase(metadata.quantity, TelemetryQuantities::YESTERDAY_ENERGY);
-   if (!isPower && !isDaily && !isYesterday)
+   if (!isDaily && !isYesterday)
    {
       return;
    }
@@ -3586,24 +3458,23 @@ void onTelemetryTopic(const std::string& topic, const TelemetryTopicMetadata& me
       return;
    }
 
-   std::map<std::string, TrackedCircuit>* targetMap = isPower ? &powerCircuits : &dailyCircuits;
    if (metadata.hasTag(POWERHUB_SHOWN_TAG) && !isTotalItem && !isHvac)
    {
-      auto it = targetMap->find(topic);
+      auto it = dailyCircuits.find(topic);
       std::string itemName = !metadata.item.empty() ? metadata.item : topic;
-      if (it != targetMap->end())
+      if (it != dailyCircuits.end())
       {
          it->second.location = metadata.location;
          it->second.item = itemName;
          readingsDirty = true;
       }
-      else if (targetMap->size() < MAX_TRACKED_CIRCUITS)
+      else if (dailyCircuits.size() < MAX_TRACKED_CIRCUITS)
       {
-         (*targetMap)[topic] = { metadata.location, itemName, NAN };
+         dailyCircuits[topic] = { metadata.location, itemName, NAN };
          readingsDirty = true;
       }
    }
-   else if (targetMap->erase(topic) > 0)
+   else if (dailyCircuits.erase(topic) > 0)
    {
       readingsDirty = true;
    }
@@ -3611,12 +3482,11 @@ void onTelemetryTopic(const std::string& topic, const TelemetryTopicMetadata& me
 
 ///
 /// <summary>
-/// Updates the latest scaled reading for any dynamically tracked PowerHub circuit matching
-/// the incoming sample's topic string (converting live Watts to kW, keeping DailyEnergy
-/// and YesterdayEnergy in kWh).
+/// Updates the latest daily or yesterday energy reading (in kWh) for any dynamically
+/// tracked PowerHub circuit matching the incoming sample's topic string.
 /// </summary>
 /// <param name="topic">Canonical telemetry topic name of the incoming sample.</param>
-/// <param name="value">Sample value (Watts for Power, kWh for DailyEnergy and YesterdayEnergy).</param>
+/// <param name="value">Sample value in kWh for DailyEnergy and YesterdayEnergy.</param>
 /// <param name="dtMicros">Elapsed microseconds since the publisher's previous sample on this topic.</param>
 ///
 void onTelemetryTopicSample(const std::string& topic, double value, int64_t dtMicros)
@@ -3625,14 +3495,6 @@ void onTelemetryTopicSample(const std::string& topic, double value, int64_t dtMi
 
    if (!showingExpandedToday || !std::isfinite(value))
    {
-      return;
-   }
-
-   auto powerIt = powerCircuits.find(topic);
-   if (powerIt != powerCircuits.end())
-   {
-      powerIt->second.value = max(0.0f, static_cast<float>(value / WATTS_PER_KW));
-      readingsDirty = true;
       return;
    }
 
@@ -3656,28 +3518,19 @@ void onTelemetryTopicSample(const std::string& topic, double value, int64_t dtMi
    if (metadata != nullptr)
    {
       onTelemetryTopic(topic, *metadata);
-      auto pIt = powerCircuits.find(topic);
-      if (pIt != powerCircuits.end())
+      auto dIt = dailyCircuits.find(topic);
+      if (dIt != dailyCircuits.end())
       {
-         pIt->second.value = max(0.0f, static_cast<float>(value / WATTS_PER_KW));
+         dIt->second.value = max(0.0f, static_cast<float>(value));
          readingsDirty = true;
       }
       else
       {
-         auto dIt = dailyCircuits.find(topic);
-         if (dIt != dailyCircuits.end())
+         auto yIt = yesterdayCircuits.find(topic);
+         if (yIt != yesterdayCircuits.end())
          {
-            dIt->second.value = max(0.0f, static_cast<float>(value));
+            yIt->second.value = max(0.0f, static_cast<float>(value));
             readingsDirty = true;
-         }
-         else
-         {
-            auto yIt = yesterdayCircuits.find(topic);
-            if (yIt != yesterdayCircuits.end())
-            {
-               yIt->second.value = max(0.0f, static_cast<float>(value));
-               readingsDirty = true;
-            }
          }
       }
    }
@@ -3836,17 +3689,16 @@ void onTelemetrySample(const TelemetryTopicMetadata& metadata, double value, int
 ///
 /// <summary>
 /// Removes a hidden, retired, or expired PowerHub circuit topic from the dynamically
-/// tracked Power, DailyEnergy, and YesterdayEnergy maps so it immediately disappears from
-/// the Details view.
+/// tracked DailyEnergy and YesterdayEnergy maps so it immediately disappears from the
+/// Details view.
 /// </summary>
 /// <param name="topic">Canonical telemetry topic name of the removed topic.</param>
 ///
 void onTelemetryTopicRemoved(const std::string& topic)
 {
-   bool removedPower = powerCircuits.erase(topic) > 0;
    bool removedDaily = dailyCircuits.erase(topic) > 0;
    bool removedYesterday = yesterdayCircuits.erase(topic) > 0;
-   if (removedPower || removedDaily || removedYesterday)
+   if (removedDaily || removedYesterday)
    {
       readingsDirty = true;
    }
