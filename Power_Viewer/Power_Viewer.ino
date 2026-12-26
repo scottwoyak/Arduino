@@ -11,9 +11,9 @@
 // The screen is divided vertically into two independently tappable sections under the
 // "Power" title (tapping the heading toggles between this dual-section view and a
 // full-screen Details bar view showing Solar, Total, and HVAC pinned at the top followed
-// by a gap and House/Garage/Barn total headings with the top 8 circuits dynamically
-// grouped under their location headings and bracketed yesterday-at-current-time readouts
-// in Today mode;
+// by a gap and a globally sorted list of House/Garage/Barn totals and individual
+// circuits formatted as "Item (Location)" (main name in white, parenthesized location
+// in gray) with bracketed yesterday-at-current-time readouts in Today mode;
 // tapping the Details bars/labels toggles between Today daily energy and live Now power; a left arrow in the Details heading
 // indicates the way back, and both headers right-align the active net value (colored
 // green for net production or orange for net usage, alongside yesterday's net value in
@@ -103,9 +103,8 @@ constexpr uint16_t EMPTY_HUNDREDTHS_KW = 0xFFFF;
 constexpr uint16_t MAX_TODAY_CHART_COLS = 480;
 constexpr uint8_t NUM_MULTI_BARS = 5;
 constexpr uint8_t NUM_EXPANDED_FIXED_ROWS = 3;
-constexpr uint8_t NUM_EXPANDED_LOCATION_GROUPS = 3;
-constexpr uint8_t NUM_TOP_CIRCUITS = 8;
-constexpr uint8_t NUM_EXPANDED_BARS = NUM_EXPANDED_FIXED_ROWS + NUM_EXPANDED_LOCATION_GROUPS + NUM_TOP_CIRCUITS;
+constexpr uint8_t NUM_EXPANDED_DYNAMIC_ROWS = 11;
+constexpr uint8_t NUM_EXPANDED_BARS = NUM_EXPANDED_FIXED_ROWS + NUM_EXPANDED_DYNAMIC_ROWS;
 constexpr uint8_t EXPANDED_SOLAR_ROW = 0;
 constexpr uint8_t EXPANDED_TOTAL_ROW = 1;
 constexpr uint8_t EXPANDED_HVAC_ROW = 2;
@@ -149,9 +148,8 @@ constexpr size_t YESTERDAY_PERCENT_CHARS = 8;      // "[###.#%]"
 constexpr size_t TODAY_YESTERDAY_GAP_CHARS = 1;
 constexpr int16_t MULTI_BAR_MIN_YESTERDAY_BAR_WIDTH_PX = 40;
 constexpr uint8_t MULTI_BAR_LABEL_CHARS = 6;
-constexpr uint8_t EXPANDED_LABEL_CHARS_LARGE = 21;
+constexpr uint8_t EXPANDED_LABEL_CHARS_LARGE = 24;
 constexpr uint8_t EXPANDED_LABEL_CHARS_SMALL = 8;
-constexpr uint8_t EXPANDED_CIRCUIT_INDENT_CHARS = 2;
 constexpr int16_t EXPANDED_LABEL_GAP_PX = 10;
 constexpr int16_t EXPANDED_GROUP_GAP_LARGE_PX = 8;
 constexpr float EXPANDED_SUB_HEIGHT_RATIO = 0.8f;
@@ -1350,61 +1348,6 @@ bool equalsIgnoreCase(const std::string& a, const char* b)
 
 ///
 /// <summary>
-/// Populates outTop with up to maxCount highest-reading entries from the given tracked
-/// circuit map, sorted descending by reading with alphabetical tie-breaking by location
-/// then item name. Unused slots are cleared to empty strings and NAN value.
-/// </summary>
-/// <param name="circuits">Map of topic string to tracked circuit metadata and latest reading.</param>
-/// <param name="outTop">Output buffer receiving the ranked top circuit entries.</param>
-/// <param name="maxCount">Maximum number of entries to populate in outTop.</param>
-///
-void getTopCircuits(
-   const std::map<std::string, TrackedCircuit>& circuits,
-   TrackedCircuit* outTop,
-   size_t maxCount)
-{
-   ASSERT(outTop != nullptr);
-
-   for (size_t i = 0; i < maxCount; i++)
-   {
-      outTop[i] = {};
-   }
-
-   std::vector<TrackedCircuit> ranked;
-   ranked.reserve(circuits.size());
-   for (const auto& kv : circuits)
-   {
-      if (std::isfinite(kv.second.value))
-      {
-         ranked.push_back(kv.second);
-      }
-   }
-
-   std::sort(
-      ranked.begin(),
-      ranked.end(),
-      [](const TrackedCircuit& a, const TrackedCircuit& b)
-      {
-         if (a.value != b.value)
-         {
-            return a.value > b.value;
-         }
-         if (a.location != b.location)
-         {
-            return a.location < b.location;
-         }
-         return a.item < b.item;
-      });
-
-   size_t count = min(ranked.size(), maxCount);
-   for (size_t i = 0; i < count; i++)
-   {
-      outTop[i] = ranked[i];
-   }
-}
-
-///
-/// <summary>
 /// Truncates a circuit label so it fits within maxChars characters in the expanded bar
 /// chart's left label column without overflowing into the bars.
 /// </summary>
@@ -1424,24 +1367,20 @@ std::string truncateExpandedLabel(const std::string& label, uint8_t maxChars)
 ///
 /// <summary>
 /// Updates the label text for a single dynamic row in the expanded Details bar chart if
-/// it changed since the last draw. Top-level rows ("House", "Garage", "Barn", and
-/// circuits without a location) render flush-left in light gray; sub-circuit rows under a
-/// location heading render indented 2 characters in gray.
+/// it changed since the last draw. The main label renders in white, and any parenthesized
+/// location suffix (e.g. " (Garage)") renders in gray. All labels align flush-left.
 /// </summary>
 /// <param name="rowIndex">Expanded bar row index (dynamic rows 3..13).</param>
 /// <param name="label">Display label text, or empty if the row is unused.</param>
-/// <param name="isHeading">True for a flush-left top-level row; false for an indented sub-circuit row.</param>
 ///
-void updateExpandedRowLabel(uint8_t rowIndex, const std::string& label, bool isHeading)
+void updateExpandedRowLabel(uint8_t rowIndex, const std::string& label)
 {
-   std::string cacheKey = (isHeading ? "H:" : "S:") + label;
-   if (expandedBarLayout.drawnLabels[rowIndex] == cacheKey)
+   if (expandedBarLayout.drawnLabels[rowIndex] == label)
    {
       return;
    }
 
-   expandedBarLayout.drawnLabels[rowIndex] = cacheKey;
-   int16_t charWidth = sketch.arduino.charW(TABLE_TEXT_SIZE);
+   expandedBarLayout.drawnLabels[rowIndex] = label;
    int16_t rowHeight = sketch.arduino.charH(TABLE_TEXT_SIZE);
 
    sketch.arduino.display.fillRect(
@@ -1457,22 +1396,18 @@ void updateExpandedRowLabel(uint8_t rowIndex, const std::string& label, bool isH
    }
 
    sketch.arduino.setTextSize(TABLE_TEXT_SIZE);
-   if (isHeading)
+   std::string displayLabel = truncateExpandedLabel(label, expandedBarLayout.maxLabelChars);
+   sketch.arduino.setCursor(expandedBarLayout.labelLeftX, expandedBarLayout.barTextY[rowIndex]);
+
+   size_t parenPos = displayLabel.find(" (");
+   if (parenPos != std::string::npos)
    {
-      std::string displayLabel = truncateExpandedLabel(label, expandedBarLayout.maxLabelChars);
-      sketch.arduino.setCursor(expandedBarLayout.labelLeftX, expandedBarLayout.barTextY[rowIndex]);
-      sketch.arduino.print(displayLabel.c_str(), Color::LIGHTGRAY);
+      sketch.arduino.print(displayLabel.substr(0, parenPos).c_str(), Color::WHITE);
+      sketch.arduino.print(displayLabel.substr(parenPos).c_str(), Color::GRAY);
    }
    else
    {
-      uint8_t maxTextChars = (expandedBarLayout.maxLabelChars > EXPANDED_CIRCUIT_INDENT_CHARS)
-         ? static_cast<uint8_t>(expandedBarLayout.maxLabelChars - EXPANDED_CIRCUIT_INDENT_CHARS)
-         : 1;
-      std::string displayLabel = truncateExpandedLabel(label, maxTextChars);
-      sketch.arduino.setCursor(
-         expandedBarLayout.labelLeftX + static_cast<int16_t>(EXPANDED_CIRCUIT_INDENT_CHARS) * charWidth,
-         expandedBarLayout.barTextY[rowIndex]);
-      sketch.arduino.print(displayLabel.c_str(), Color::GRAY);
+      sketch.arduino.print(displayLabel.c_str(), Color::WHITE);
    }
 }
 
@@ -1502,11 +1437,10 @@ float findYesterdayCircuitKwh(const std::string& location, const std::string& it
 ///
 /// <summary>
 /// Updates and renders all 14 rows of the full-screen Details bar chart: Solar, Total,
-/// and HVAC pinned at the top, followed by the root-level groups/items (House, Garage,
-/// Barn, and other circuits without a location) sorted descending by reading, with the
-/// global top 8 remaining circuits dynamically grouped underneath their respective
-/// location headings for either Today (DailyEnergy, with bracketed
-/// yesterday-at-current-time values) or live Now (Power).
+/// and HVAC pinned at the top, followed by a globally sorted list combining the main
+/// area totals (House, Garage, Barn) and individual circuits formatted as
+/// "Item (Location)" (main name in white, parenthesized location in gray) for either
+/// Today (DailyEnergy, with bracketed yesterday-at-current-time values) or live Now (Power).
 /// </summary>
 ///
 void drawExpandedTodayDynamic()
@@ -1520,65 +1454,35 @@ void drawExpandedTodayDynamic()
       bool isHeading = false;
    };
 
-   struct RootGroup
-   {
-      std::string heading;
-      float value = NAN;
-      float yesterdayKwh = NAN;
-      const std::vector<const TrackedCircuit*>* items = nullptr;
-   };
-
    const bool isNow = (expandedMetric == ExpandedMetric::NOW);
    const bool drawYesterday = !isNow && expandedBarLayout.showYesterday;
-   std::array<TrackedCircuit, NUM_TOP_CIRCUITS> topCircuits;
-   getTopCircuits(isNow ? powerCircuits : dailyCircuits, topCircuits.data(), topCircuits.size());
+   const std::map<std::string, TrackedCircuit>& activeCircuits = isNow ? powerCircuits : dailyCircuits;
 
-   std::vector<const TrackedCircuit*> houseItems;
-   std::vector<const TrackedCircuit*> garageItems;
-   std::vector<const TrackedCircuit*> barnItems;
-   std::vector<const TrackedCircuit*> otherItems;
+   std::vector<ExpandedRowEntry> candidates;
+   candidates.reserve(3 + activeCircuits.size());
+   candidates.push_back({ HOUSE_LOCATION, isNow ? latestReadings.houseKw : latestReadings.houseTodayKwh, latestReadings.houseYesterdayKwh, EXPANDED_GROUP_COLOR, true });
+   candidates.push_back({ GARAGE_LOCATION, isNow ? latestReadings.garageKw : latestReadings.garageTodayKwh, latestReadings.garageYesterdayKwh, EXPANDED_GROUP_COLOR, true });
+   candidates.push_back({ BARN_LOCATION, isNow ? latestReadings.barnKw : latestReadings.barnTodayKwh, latestReadings.barnYesterdayKwh, EXPANDED_GROUP_COLOR, true });
 
-   for (const auto& circuit : topCircuits)
+   for (const auto& kv : activeCircuits)
    {
-      if (circuit.item.empty())
+      const TrackedCircuit& circuit = kv.second;
+      if (circuit.item.empty() || !std::isfinite(circuit.value))
       {
          continue;
       }
 
-      if (equalsIgnoreCase(circuit.location, HOUSE_LOCATION))
-      {
-         houseItems.push_back(&circuit);
-      }
-      else if (equalsIgnoreCase(circuit.location, GARAGE_LOCATION))
-      {
-         garageItems.push_back(&circuit);
-      }
-      else if (equalsIgnoreCase(circuit.location, BARN_LOCATION))
-      {
-         barnItems.push_back(&circuit);
-      }
-      else
-      {
-         otherItems.push_back(&circuit);
-      }
-   }
-
-   std::vector<RootGroup> rootGroups;
-   rootGroups.reserve(3 + otherItems.size());
-   rootGroups.push_back({ HOUSE_LOCATION, isNow ? latestReadings.houseKw : latestReadings.houseTodayKwh, latestReadings.houseYesterdayKwh, &houseItems });
-   rootGroups.push_back({ GARAGE_LOCATION, isNow ? latestReadings.garageKw : latestReadings.garageTodayKwh, latestReadings.garageYesterdayKwh, &garageItems });
-   rootGroups.push_back({ BARN_LOCATION, isNow ? latestReadings.barnKw : latestReadings.barnTodayKwh, latestReadings.barnYesterdayKwh, &barnItems });
-
-   for (const TrackedCircuit* circuit : otherItems)
-   {
-      float yestKwh = drawYesterday ? findYesterdayCircuitKwh(circuit->location, circuit->item) : NAN;
-      rootGroups.push_back({ circuit->item, circuit->value, yestKwh, nullptr });
+      std::string label = circuit.location.empty()
+         ? circuit.item
+         : (circuit.item + " (" + circuit.location + ")");
+      float yestKwh = drawYesterday ? findYesterdayCircuitKwh(circuit.location, circuit.item) : NAN;
+      candidates.push_back({ label, circuit.value, yestKwh, EXPANDED_SUB_COLOR, false });
    }
 
    std::sort(
-      rootGroups.begin(),
-      rootGroups.end(),
-      [](const RootGroup& a, const RootGroup& b)
+      candidates.begin(),
+      candidates.end(),
+      [](const ExpandedRowEntry& a, const ExpandedRowEntry& b)
       {
          bool aFinite = std::isfinite(a.value);
          bool bFinite = std::isfinite(b.value);
@@ -1590,7 +1494,7 @@ void drawExpandedTodayDynamic()
          {
             return a.value > b.value;
          }
-         return a.heading < b.heading;
+         return a.label < b.label;
       });
 
    std::array<ExpandedRowEntry, NUM_EXPANDED_BARS> rows;
@@ -1616,26 +1520,10 @@ void drawExpandedTodayDynamic()
       true
    };
 
-   uint8_t nextRow = EXPANDED_DYNAMIC_START;
-   for (const RootGroup& group : rootGroups)
+   size_t dynamicCount = min<size_t>(candidates.size(), NUM_EXPANDED_DYNAMIC_ROWS);
+   for (size_t i = 0; i < dynamicCount; i++)
    {
-      if (nextRow < NUM_EXPANDED_BARS)
-      {
-         rows[nextRow++] = { group.heading, group.value, group.yesterdayKwh, EXPANDED_GROUP_COLOR, true };
-      }
-
-      if (group.items != nullptr)
-      {
-         for (const TrackedCircuit* circuit : *group.items)
-         {
-            if (nextRow >= NUM_EXPANDED_BARS)
-            {
-               break;
-            }
-            float yestKwh = drawYesterday ? findYesterdayCircuitKwh(circuit->location, circuit->item) : NAN;
-            rows[nextRow++] = { circuit->item, circuit->value, yestKwh, EXPANDED_SUB_COLOR, false };
-         }
-      }
+      rows[EXPANDED_DYNAMIC_START + i] = candidates[i];
    }
 
    if (!isNow)
@@ -1659,7 +1547,7 @@ void drawExpandedTodayDynamic()
 
       if (i >= EXPANDED_DYNAMIC_START)
       {
-         updateExpandedRowLabel(i, rows[i].label, rows[i].isHeading);
+         updateExpandedRowLabel(i, rows[i].label);
 
          if (expandedBarLayout.rowIsHeading[i] != rows[i].isHeading)
          {
@@ -1928,8 +1816,8 @@ void initExpandedBarLayout(
 
 ///
 /// <summary>
-/// Computes the responsive display layout for all three top (kW) views and both bottom
-/// (kWh) views, along with touch hit-test rectangles.
+/// Computes the responsive display layout for both top (kW) views, the bottom (kWh) view,
+/// and the Details view, along with touch hit-test rectangles.
 /// </summary>
 ///
 void initLayout()
@@ -2994,8 +2882,9 @@ void renderExpandedTodayStatic()
 
 ///
 /// <summary>
-/// Draws the full-screen Details bar chart view (Solar, Total, HVAC, House/Garage/Barn
-/// total headings, dynamically grouped top 8 circuits, bars, and right-aligned values).
+/// Draws the full-screen Details bar chart view (Solar, Total, HVAC, globally sorted
+/// House/Garage/Barn totals and individual Item (Location) circuits, bars, and
+/// right-aligned values).
 /// </summary>
 /// <param name="clearArea">True to clear the full expanded content area before drawing.</param>
 ///
