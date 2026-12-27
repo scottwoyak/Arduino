@@ -1147,13 +1147,27 @@ public:
       uint32_t timeoutMs = 0,
       bool allowCancel = false,
       bool allowEmpty = false,
-      bool* outCancelled = nullptr);
+      bool* outCancelled = nullptr,
+      const char* resetLabel = nullptr,
+      bool* outReset = nullptr);
    bool promptTouchYesNo(
       const char* title,
       bool defaultYes = true,
       uint32_t timeoutMs = 0,
       bool allowCancel = false,
       bool* outCancelled = nullptr);
+
+   ///
+   /// <summary>
+   /// Returns true if the most recent touch prompt exited due to inactivity timeout
+   /// rather than an explicit user tap (OK, Cancel, or Reset).
+   /// </summary>
+   /// <returns>True if the last touch prompt timed out; false otherwise.</returns>
+   ///
+   bool lastPromptTimedOut() const
+   {
+      return _lastPromptTimedOut;
+   }
 #endif
 
 protected:
@@ -1161,6 +1175,7 @@ protected:
    uint32_t _clearCount = 0;
    bool _initDisplayActive = false;
    bool _initDisplayPending = false;
+   bool _lastPromptTimedOut = false;
 
    void _printlnInitStatusDisplay(const char* str, Color textColor) override
    {
@@ -2578,6 +2593,7 @@ inline String ArduinoWithDisplay::promptTouchText(
    ASSERT(selectedOption == nullptr || (optionCount > 0 && optionCount <= 6 && optionLabel != nullptr));
    ASSERT(selectedOption == nullptr || *selectedOption <= optionCount);
 
+   _lastPromptTimedOut = false;
    if (outCancelled != nullptr)
    {
       *outCancelled = false;
@@ -3036,6 +3052,7 @@ inline String ArduinoWithDisplay::promptTouchText(
       {
          if (allowCancel)
          {
+            _lastPromptTimedOut = true;
             if (outCancelled != nullptr)
             {
                *outCancelled = true;
@@ -3316,7 +3333,7 @@ inline String ArduinoWithDisplay::promptTouchText(
 ///
 /// <summary>
 /// Prompts the user to enter a number using a large-key on-screen numeric keypad (0-9, optional
-/// decimal point, backspace, clear, OK, and optional Cancel), with Serial fallback.
+/// decimal point, backspace, clear, OK, optional Cancel, and optional Reset button), with Serial fallback.
 /// </summary>
 /// <param name="title">Heading text displayed at the top of the screen</param>
 /// <param name="initialValue">Optional initial numeric text pre-populated into the input box</param>
@@ -3325,7 +3342,9 @@ inline String ArduinoWithDisplay::promptTouchText(
 /// <param name="allowCancel">When true, shows a Cancel key and returns "" on cancel or timeout instead of resetting</param>
 /// <param name="allowEmpty">When true, OK is enabled even when the input box is empty and returns ""</param>
 /// <param name="outCancelled">Optional pointer set to true if cancelled/timed out, false if submitted</param>
-/// <returns>The trimmed numeric string entered by the user, or "" if empty/cancelled/timed out</returns>
+/// <param name="resetLabel">Optional label for a full-width reset button below the keypad (nullptr/empty hides it)</param>
+/// <param name="outReset">Optional pointer set to true if the reset button was tapped, false otherwise</param>
+/// <returns>The trimmed numeric string entered by the user, or "" if empty/reset/cancelled/timed out</returns>
 ///
 inline String ArduinoWithDisplay::promptTouchNumber(
    const char* title,
@@ -3334,11 +3353,18 @@ inline String ArduinoWithDisplay::promptTouchNumber(
    uint32_t timeoutMs,
    bool allowCancel,
    bool allowEmpty,
-   bool* outCancelled)
+   bool* outCancelled,
+   const char* resetLabel,
+   bool* outReset)
 {
+   _lastPromptTimedOut = false;
    if (outCancelled != nullptr)
    {
       *outCancelled = false;
+   }
+   if (outReset != nullptr)
+   {
+      *outReset = false;
    }
 
    enum class KeyAction : uint8_t
@@ -3349,6 +3375,7 @@ inline String ArduinoWithDisplay::promptTouchNumber(
       CLEAR,
       CANCEL,
       OK,
+      RESET,
    };
 
    struct KeyDef
@@ -3367,7 +3394,11 @@ inline String ArduinoWithDisplay::promptTouchNumber(
    constexpr int16_t MARGIN_X = 8;
    constexpr int16_t GAP_X = 8;
    constexpr int16_t GAP_Y = 8;
-   constexpr size_t MAX_KEYS = 15;
+   constexpr size_t MAX_KEYS = 16;
+
+   const bool hasReset = (resetLabel != nullptr && resetLabel[0] != '\0');
+   const int16_t numRows = hasReset ? 6 : 5;
+   const int16_t resetExtraGap = hasReset ? GAP_Y : 0;
 
    startWrite();
    clearDisplay();
@@ -3383,7 +3414,7 @@ inline String ArduinoWithDisplay::promptTouchNumber(
 
    int16_t kbTopY = boxY + boxH + 8;
    int16_t availH = height() - kbTopY - 6;
-   int16_t keyH = (availH - 4 * GAP_Y) / 5;
+   int16_t keyH = (availH - (numRows - 1) * GAP_Y - resetExtraGap) / numRows;
    int16_t maxKeyH = (height() >= LARGE_DISPLAY_MIN_HEIGHT) ? 96 : 52;
    if (keyH > maxKeyH)
    {
@@ -3407,6 +3438,7 @@ inline String ArduinoWithDisplay::promptTouchNumber(
 
    std::array<KeyDef, MAX_KEYS> keys{};
    size_t keyCount = 0;
+   size_t okKeyIdx = SIZE_MAX;
 
    static constexpr std::array<const char*, 3> DIGIT_ROWS = { "123", "456", "789" };
    for (int16_t row = 0; row < 3; row++)
@@ -3437,6 +3469,7 @@ inline String ArduinoWithDisplay::promptTouchNumber(
    {
       keys[keyCount++] = { startX, y4, colW, keyH, KeyAction::CANCEL, 0 };
       keys[keyCount++] = { static_cast<int16_t>(startX + colW + GAP_X), y4, colW, keyH, KeyAction::CLEAR, 0 };
+      okKeyIdx = keyCount;
       keys[keyCount++] = { static_cast<int16_t>(startX + 2 * (colW + GAP_X)), y4, colW, keyH, KeyAction::OK, 0 };
    }
    else if (!allowDecimal && allowCancel)
@@ -3444,17 +3477,26 @@ inline String ArduinoWithDisplay::promptTouchNumber(
       int16_t halfW = (gridW - GAP_X) / 2;
       int16_t okW = gridW - halfW - GAP_X;
       keys[keyCount++] = { startX, y4, halfW, keyH, KeyAction::CANCEL, 0 };
+      okKeyIdx = keyCount;
       keys[keyCount++] = { static_cast<int16_t>(startX + halfW + GAP_X), y4, okW, keyH, KeyAction::OK, 0 };
    }
    else if (allowDecimal && !allowCancel)
    {
       int16_t okW = gridW - colW - GAP_X;
       keys[keyCount++] = { startX, y4, colW, keyH, KeyAction::CLEAR, 0 };
+      okKeyIdx = keyCount;
       keys[keyCount++] = { static_cast<int16_t>(startX + colW + GAP_X), y4, okW, keyH, KeyAction::OK, 0 };
    }
    else
    {
+      okKeyIdx = keyCount;
       keys[keyCount++] = { startX, y4, gridW, keyH, KeyAction::OK, 0 };
+   }
+
+   if (hasReset)
+   {
+      int16_t y5 = kbTopY + 5 * (keyH + GAP_Y) + resetExtraGap;
+      keys[keyCount++] = { startX, y5, gridW, keyH, KeyAction::RESET, 0 };
    }
 
    auto hasDigit = [&]() -> bool
@@ -3516,6 +3558,10 @@ inline String ArduinoWithDisplay::promptTouchNumber(
       {
          bg = Color::DARKRED;
       }
+      else if (k.action == KeyAction::RESET)
+      {
+         bg = Color::SADDLEBROWN;
+      }
       else if (k.action == KeyAction::BACKSPACE || k.action == KeyAction::CLEAR)
       {
          bg = Color::DARKSLATEGRAY;
@@ -3525,6 +3571,7 @@ inline String ArduinoWithDisplay::promptTouchNumber(
       display.drawRoundRect(k.x, k.y, k.w, k.h, 8, static_cast<uint16_t>(Color::WHITE));
 
       char labelBuf[8] = {};
+      const char* label = labelBuf;
       if (k.action == KeyAction::DIGIT || k.action == KeyAction::DECIMAL)
       {
          labelBuf[0] = k.ch;
@@ -3547,21 +3594,25 @@ inline String ArduinoWithDisplay::promptTouchNumber(
       {
          strcpy(labelBuf, "OK");
       }
+      else if (k.action == KeyAction::RESET)
+      {
+         label = resetLabel;
+      }
 
       uint8_t labelSize = keyTextSize;
       setTextSize(labelSize);
-      while (labelSize > 2 && display.textWidth(labelBuf) > k.w - 8)
+      while (labelSize > 2 && display.textWidth(label) > k.w - 8)
       {
          labelSize--;
          setTextSize(labelSize);
       }
 
       display.setTextColor(static_cast<uint16_t>(fg), static_cast<uint16_t>(bg));
-      int16_t tw = display.textWidth(labelBuf);
+      int16_t tw = display.textWidth(label);
       int16_t tx = k.x + (k.w - tw) / 2;
       int16_t ty = k.y + (k.h - charH(labelSize)) / 2;
       display.setCursor(tx, ty);
-      display.print(labelBuf);
+      display.print(label);
       endWrite();
    };
 
@@ -3618,6 +3669,7 @@ inline String ArduinoWithDisplay::promptTouchNumber(
       {
          if (allowCancel)
          {
+            _lastPromptTimedOut = true;
             if (outCancelled != nullptr)
             {
                *outCancelled = true;
@@ -3673,7 +3725,7 @@ inline String ArduinoWithDisplay::promptTouchNumber(
             drawKey(idx, false);
             if (canSubmit() != prevValid)
             {
-               drawKey(keyCount - 1, false);
+               drawKey(okKeyIdx, false);
             }
          }
          else if (k.action == KeyAction::DECIMAL)
@@ -3686,7 +3738,7 @@ inline String ArduinoWithDisplay::promptTouchNumber(
             drawKey(idx, false);
             if (canSubmit() != prevValid)
             {
-               drawKey(keyCount - 1, false);
+               drawKey(okKeyIdx, false);
             }
          }
          else if (k.action == KeyAction::BACKSPACE)
@@ -3699,7 +3751,7 @@ inline String ArduinoWithDisplay::promptTouchNumber(
             drawKey(idx, false);
             if (canSubmit() != prevValid)
             {
-               drawKey(keyCount - 1, false);
+               drawKey(okKeyIdx, false);
             }
          }
          else if (k.action == KeyAction::CLEAR)
@@ -3712,7 +3764,7 @@ inline String ArduinoWithDisplay::promptTouchNumber(
             drawKey(idx, false);
             if (canSubmit() != prevValid)
             {
-               drawKey(keyCount - 1, false);
+               drawKey(okKeyIdx, false);
             }
          }
          else if (k.action == KeyAction::CANCEL)
@@ -3722,6 +3774,16 @@ inline String ArduinoWithDisplay::promptTouchNumber(
                *outCancelled = true;
             }
             Serial.println("Cancelled.");
+            return "";
+         }
+         else if (k.action == KeyAction::RESET)
+         {
+            if (outReset != nullptr)
+            {
+               *outReset = true;
+            }
+            Serial.println(resetLabel);
+            restoreInitDisplay();
             return "";
          }
          else if (k.action == KeyAction::OK)
@@ -3783,6 +3845,7 @@ inline bool ArduinoWithDisplay::promptTouchYesNo(
    bool allowCancel,
    bool* outCancelled)
 {
+   _lastPromptTimedOut = false;
    if (outCancelled != nullptr)
    {
       *outCancelled = false;
@@ -3938,6 +4001,7 @@ inline bool ArduinoWithDisplay::promptTouchYesNo(
       {
          if (allowCancel)
          {
+            _lastPromptTimedOut = true;
             if (outCancelled != nullptr)
             {
                *outCancelled = true;

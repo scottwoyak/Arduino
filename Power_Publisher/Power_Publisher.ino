@@ -10,9 +10,10 @@
 // derived automatically; "*White" neutral channels are shown on the display but excluded
 // from WebSocket telemetry. Displays live line voltage (V) and per-channel real power (W),
 // RMS current (A), circuit voltage (120/240 V), or CT type on the touch display (tapping
-// the display cycles between W, A, V, and CT type; dimming to 5% brightness when idle and
-// restoring 50% brightness on touch or sensor plug/unplug) and publishes per-channel power
-// readings over WebSocket telemetry to
+// the display cycles between W, A, V, and CT type; tapping live line voltage calibrates or
+// resets vScale; dimming to 5% brightness after 5 minutes idle, reverting all screens to
+// the main Watts view after 10 minutes idle, and restoring 50% brightness on touch or
+// sensor plug/unplug) and publishes per-channel power readings over WebSocket telemetry to
 // canonical structured topics <Site>/Power/<Location>/<Item>/Power (declaring site,
 // location, and group="Power" in hello, with item=<circuit>, quantity="Power", unit="W").
 //
@@ -71,12 +72,12 @@
 #include "Format.h"
 #include "LibraryVersion.h"
 #include "MuxAdcPowerSensor.h"
-#include "PublisherSketch.h"
 #include "SerialTable.h"
 #include "Timer.h"
 #include "WiFiSettings.h"
+#include "PublisherSketch.h"
 
-const auto VERSION = MakeVersion("1.16");
+const auto VERSION = MakeVersion("1.17");
 constexpr auto SKETCH_NAME = "Power_Publisher";
 constexpr auto PREF_NAMESPACE = SKETCH_NAME;
 constexpr auto LEGACY_PREF_NAMESPACE = "ConsMeter";
@@ -145,8 +146,11 @@ constexpr auto PREF_KEY_TELEMETRY_ENABLED = "telEn";
 constexpr auto PREF_KEY_DEVICE_UNIT = "deviceUnit";
 constexpr uint8_t NUM_DEVICE_UNITS = 6;
 
+constexpr uint32_t MS_PER_MINUTE = 60UL * 1000UL;
 constexpr uint16_t DISPLAY_UPDATE_INTERVAL_MS = 200; // 5 updates per second
 constexpr uint16_t AUTO_CAL_SAVE_INTERVAL_M = 30;    // Throttle gradual phase-drift NVS saves to 30 minutes
+constexpr uint16_t CIRCUIT_VOLTAGE_120V = 120;
+constexpr uint16_t CIRCUIT_VOLTAGE_240V = 240;
 
 // ----------- Telemetry Configuration
 constexpr uint8_t POWER_DECIMALS = 0;
@@ -158,11 +162,12 @@ constexpr uint8_t TABLE_TEXT_SIZE = DEFAULT_TEXT_SIZE;
 constexpr uint8_t FOOTER_SIZE = DEFAULT_FOOTER_SIZE;
 constexpr size_t LOCATION_COL_WIDTH = 23;
 
-std::array<char[MAX_LOCATION_LENGTH], NUM_CT_INPUTS> ctLocations = {};
-std::array<char[8], NUM_CT_INPUTS> defaultChannelNames = {
+constexpr std::array<const char*, NUM_CT_INPUTS> DEFAULT_CHANNEL_NAMES = {
    "1", "2",  "3",  "4",  "5",  "6",  "7",  "8",
    "9", "10", "11", "12", "13", "14", "15", "16",
 };
+
+std::array<char[MAX_LOCATION_LENGTH], NUM_CT_INPUTS> ctLocations = {};
 std::array<float, NUM_CT_INPUTS> ctAmps = {};
 std::array<uint8_t, NUM_CT_INPUTS> ctTypeIndices = {};
 std::array<bool, NUM_CT_INPUTS> ct240V = {};
@@ -366,7 +371,7 @@ void applyChannelConfigToSensor()
 {
    for (size_t i = 0; i < NUM_CT_INPUTS; i++)
    {
-      const char* name = ctLocations[i][0] != '\0' ? ctLocations[i] : defaultChannelNames[i];
+      const char* name = ctLocations[i][0] != '\0' ? ctLocations[i] : DEFAULT_CHANNEL_NAMES[i];
       powerSensor.setChannelName(i, name);
       powerSensor.setCoreRating(ctAmps[i], i);
       powerSensor.setChannelPhaseOffsetDeg(i, ctTypeIndices[i] < NUM_AMP_OPTIONS ? CT_TYPE_TABLE[ctTypeIndices[i]].phaseOffsetDeg : 0.0f);
@@ -379,7 +384,90 @@ void applyChannelConfigToSensor()
    }
 }
 
-Timer autoCalSaveTimer(AUTO_CAL_SAVE_INTERVAL_M * 60UL * 1000UL);
+///
+/// <summary>
+/// Removes a key from an open Preferences namespace if it exists.
+/// </summary>
+/// <param name="prefs">Open read-write Preferences instance.</param>
+/// <param name="key">Key name to remove.</param>
+///
+void removePrefKeyIfPresent(Preferences* prefs, const char* key)
+{
+   ASSERT(prefs != nullptr);
+   ASSERT(key != nullptr);
+
+   if (prefs->isKey(key))
+   {
+      prefs->remove(key);
+   }
+}
+
+///
+/// <summary>
+/// Clears a single CT channel's runtime settings and persisted Preferences keys back to defaults.
+/// </summary>
+/// <param name="prefs">Open read-write Preferences instance.</param>
+/// <param name="inputIndex">Channel index (0 to 15).</param>
+///
+void resetChannelToDefaultsInPrefs(Preferences* prefs, size_t inputIndex)
+{
+   ASSERT(prefs != nullptr);
+   ASSERT(inputIndex < NUM_CT_INPUTS);
+
+   powerSensor.resetChannelAutoCalibration(inputIndex);
+
+   ctLocations[inputIndex][0] = '\0';
+   ctAmps[inputIndex] = DEFAULT_CT_AMPS;
+   ctTypeIndices[inputIndex] = DEFAULT_CT_TYPE_INDEX;
+   ct240V[inputIndex] = false;
+
+   removePrefKeyIfPresent(prefs, PREF_KEY_CT_LOCATION[inputIndex]);
+   removePrefKeyIfPresent(prefs, PREF_KEY_CT_AMPS[inputIndex]);
+   removePrefKeyIfPresent(prefs, PREF_KEY_CT_TYPE[inputIndex]);
+   removePrefKeyIfPresent(prefs, PREF_KEY_CT_240V[inputIndex]);
+   removePrefKeyIfPresent(prefs, PREF_KEY_CH_PHASE_DEG[inputIndex]);
+   removePrefKeyIfPresent(prefs, PREF_KEY_CH_PHASE_MODE[inputIndex]);
+   removePrefKeyIfPresent(prefs, PREF_KEY_CH_POLARITY[inputIndex]);
+}
+
+///
+/// <summary>
+/// Finds the CT_TYPE_TABLE index matching an Amps-per-Volt calibration scale, or
+/// CUSTOM_CT_TYPE_INDEX if no preset matches.
+/// </summary>
+/// <param name="ampsPerVolt">Calibration scale in Amps per 1.0V RMS.</param>
+/// <returns>Matching CT_TYPE_TABLE index, or CUSTOM_CT_TYPE_INDEX.</returns>
+///
+uint8_t findCtTypeIndexForAmps(float ampsPerVolt)
+{
+   for (size_t type = 0; type < NUM_AMP_OPTIONS; type++)
+   {
+      if (std::fabs(CT_TYPE_TABLE[type].ampsPerVolt - ampsPerVolt) < 0.01f)
+      {
+         return static_cast<uint8_t>(type);
+      }
+   }
+
+   return CUSTOM_CT_TYPE_INDEX;
+}
+
+///
+/// <summary>
+/// Returns the display label for a channel's configured CT preset (or "custom").
+/// </summary>
+/// <param name="inputIndex">Channel index (0 to 15).</param>
+/// <returns>Preset display name or "custom".</returns>
+///
+const char* ctTypeNameForChannel(size_t inputIndex)
+{
+   ASSERT(inputIndex < NUM_CT_INPUTS);
+
+   return ctTypeIndices[inputIndex] < NUM_AMP_OPTIONS
+      ? CT_TYPE_TABLE[ctTypeIndices[inputIndex]].displayName
+      : "custom";
+}
+
+Timer autoCalSaveTimer(AUTO_CAL_SAVE_INTERVAL_M * MS_PER_MINUTE);
 
 ///
 /// <summary>
@@ -408,30 +496,15 @@ void saveAutoCalibration()
       }
       else if (powerSensor.isWhiteChannel(i))
       {
-         if (prefs.isKey(PREF_KEY_CH_PHASE_DEG[i]))
-         {
-            prefs.remove(PREF_KEY_CH_PHASE_DEG[i]);
-         }
-         if (prefs.isKey(PREF_KEY_CH_PHASE_MODE[i]))
-         {
-            prefs.remove(PREF_KEY_CH_PHASE_MODE[i]);
-         }
+         removePrefKeyIfPresent(&prefs, PREF_KEY_CH_PHASE_DEG[i]);
+         removePrefKeyIfPresent(&prefs, PREF_KEY_CH_PHASE_MODE[i]);
          prefs.putChar(PREF_KEY_CH_POLARITY[i], powerSensor.channelPolarity(i));
       }
       else
       {
-         if (prefs.isKey(PREF_KEY_CH_PHASE_DEG[i]))
-         {
-            prefs.remove(PREF_KEY_CH_PHASE_DEG[i]);
-         }
-         if (prefs.isKey(PREF_KEY_CH_PHASE_MODE[i]))
-         {
-            prefs.remove(PREF_KEY_CH_PHASE_MODE[i]);
-         }
-         if (prefs.isKey(PREF_KEY_CH_POLARITY[i]))
-         {
-            prefs.remove(PREF_KEY_CH_POLARITY[i]);
-         }
+         removePrefKeyIfPresent(&prefs, PREF_KEY_CH_PHASE_DEG[i]);
+         removePrefKeyIfPresent(&prefs, PREF_KEY_CH_PHASE_MODE[i]);
+         removePrefKeyIfPresent(&prefs, PREF_KEY_CH_POLARITY[i]);
       }
    }
 
@@ -560,14 +633,7 @@ void loadChannelConfig()
       }
       if (ctTypeIndices[i] == CUSTOM_CT_TYPE_INDEX)
       {
-         for (size_t type = 0; type < NUM_AMP_OPTIONS; type++)
-         {
-            if (std::fabs(CT_TYPE_TABLE[type].ampsPerVolt - ctAmps[i]) < 0.01f)
-            {
-               ctTypeIndices[i] = static_cast<uint8_t>(type);
-               break;
-            }
-         }
+         ctTypeIndices[i] = findCtTypeIndexForAmps(ctAmps[i]);
       }
 
       ct240V[i] = (hasPrefs && prefs.isKey(PREF_KEY_CT_240V[i]))
@@ -638,6 +704,9 @@ void loadChannelConfig()
 ///
 void saveCtLocation(size_t inputIndex, const char* loc)
 {
+   ASSERT(inputIndex < NUM_CT_INPUTS);
+   ASSERT(loc != nullptr);
+
    bool changed = strcmp(ctLocations[inputIndex], loc) != 0;
 
    Preferences prefs;
@@ -662,7 +731,7 @@ void saveCtLocation(size_t inputIndex, const char* loc)
 
 ///
 /// <summary>
-/// Converts a user-entered nominal CT amp rating (20, 30, 100, 100R, 150) into its hardware
+/// Converts a user-entered nominal CT amp rating (20, 30, 100) into its hardware
 /// Amps-per-Volt scale, or passes custom calibration values through unchanged.
 /// </summary>
 /// <param name="enteredAmps">Nominal CT rating or custom Amps-per-Volt value.</param>
@@ -683,13 +752,13 @@ float resolveCtAmpsPerVolt(float enteredAmps)
 
 ///
 /// <summary>
-/// Converts a stored Amps-per-Volt scale back to its nominal CT amp label (20, 30, 100, 100R, 150)
+/// Converts a stored Amps-per-Volt scale back to its nominal CT amp label (20, 30, 100)
 /// for GetConfig and shell prompts, or rounds custom calibration values to the nearest integer.
 /// </summary>
 /// <param name="ampsPerVolt">Stored Amps-per-Volt scale.</param>
 /// <returns>Display integer current rating in Amps.</returns>
 ///
-int displayAmpsForScale(float ampsPerVolt)
+uint16_t displayAmpsForScale(float ampsPerVolt)
 {
    for (const auto& option : CT_TYPE_TABLE)
    {
@@ -699,7 +768,7 @@ int displayAmpsForScale(float ampsPerVolt)
       }
    }
 
-   return static_cast<int>(ampsPerVolt + 0.5f);
+   return static_cast<uint16_t>(ampsPerVolt + 0.5f);
 }
 
 ///
@@ -711,20 +780,14 @@ int displayAmpsForScale(float ampsPerVolt)
 ///
 void saveCtAmps(size_t inputIndex, float amps)
 {
+   ASSERT(inputIndex < NUM_CT_INPUTS);
+
    bool changed = std::fabs(ctAmps[inputIndex] - amps) >= 0.01f;
+   uint8_t matchedType = findCtTypeIndexForAmps(amps);
 
    Preferences prefs;
    prefs.begin(PREF_NAMESPACE, false);
    prefs.putFloat(PREF_KEY_CT_AMPS[inputIndex], amps);
-   uint8_t matchedType = CUSTOM_CT_TYPE_INDEX;
-   for (size_t type = 0; type < NUM_AMP_OPTIONS; type++)
-   {
-      if (std::fabs(CT_TYPE_TABLE[type].ampsPerVolt - amps) < 0.01f)
-      {
-         matchedType = static_cast<uint8_t>(type);
-         break;
-      }
-   }
    prefs.putUChar(PREF_KEY_CT_TYPE[inputIndex], matchedType);
    prefs.end();
 
@@ -748,6 +811,9 @@ void saveCtAmps(size_t inputIndex, float amps)
 ///
 void saveCtPreset(size_t inputIndex, size_t typeIndex)
 {
+   ASSERT(inputIndex < NUM_CT_INPUTS);
+   ASSERT(typeIndex < NUM_AMP_OPTIONS);
+
    bool changed = ctTypeIndices[inputIndex] != typeIndex;
 
    Preferences prefs;
@@ -776,6 +842,8 @@ void saveCtPreset(size_t inputIndex, size_t typeIndex)
 ///
 void saveCt240V(size_t inputIndex, bool is240V)
 {
+   ASSERT(inputIndex < NUM_CT_INPUTS);
+
    Preferences prefs;
    prefs.begin(PREF_NAMESPACE, false);
    prefs.putBool(PREF_KEY_CT_240V[inputIndex], is240V);
@@ -803,10 +871,10 @@ void swapChannels(size_t indexA, size_t indexB)
    powerSensor.resetChannelAutoCalibration(indexA);
    powerSensor.resetChannelAutoCalibration(indexB);
 
-   char tempLoc[MAX_LOCATION_LENGTH];
-   strlcpy(tempLoc, ctLocations[indexA], sizeof(tempLoc));
+   std::array<char, MAX_LOCATION_LENGTH> tempLoc = {};
+   strlcpy(tempLoc.data(), ctLocations[indexA], tempLoc.size());
    strlcpy(ctLocations[indexA], ctLocations[indexB], sizeof(ctLocations[indexA]));
-   strlcpy(ctLocations[indexB], tempLoc, sizeof(ctLocations[indexB]));
+   strlcpy(ctLocations[indexB], tempLoc.data(), sizeof(ctLocations[indexB]));
    std::swap(ctAmps[indexA], ctAmps[indexB]);
    std::swap(ctTypeIndices[indexA], ctTypeIndices[indexB]);
    std::swap(ct240V[indexA], ct240V[indexB]);
@@ -864,43 +932,9 @@ void clearChannelSettings(size_t inputIndex)
       return;
    }
 
-   powerSensor.resetChannelAutoCalibration(inputIndex);
-
-   ctLocations[inputIndex][0] = '\0';
-   ctAmps[inputIndex] = DEFAULT_CT_AMPS;
-   ctTypeIndices[inputIndex] = DEFAULT_CT_TYPE_INDEX;
-   ct240V[inputIndex] = false;
-
    Preferences prefs;
    prefs.begin(PREF_NAMESPACE, false);
-   if (prefs.isKey(PREF_KEY_CT_LOCATION[inputIndex]))
-   {
-      prefs.remove(PREF_KEY_CT_LOCATION[inputIndex]);
-   }
-   if (prefs.isKey(PREF_KEY_CT_AMPS[inputIndex]))
-   {
-      prefs.remove(PREF_KEY_CT_AMPS[inputIndex]);
-   }
-   if (prefs.isKey(PREF_KEY_CT_TYPE[inputIndex]))
-   {
-      prefs.remove(PREF_KEY_CT_TYPE[inputIndex]);
-   }
-   if (prefs.isKey(PREF_KEY_CT_240V[inputIndex]))
-   {
-      prefs.remove(PREF_KEY_CT_240V[inputIndex]);
-   }
-   if (prefs.isKey(PREF_KEY_CH_PHASE_DEG[inputIndex]))
-   {
-      prefs.remove(PREF_KEY_CH_PHASE_DEG[inputIndex]);
-   }
-   if (prefs.isKey(PREF_KEY_CH_PHASE_MODE[inputIndex]))
-   {
-      prefs.remove(PREF_KEY_CH_PHASE_MODE[inputIndex]);
-   }
-   if (prefs.isKey(PREF_KEY_CH_POLARITY[inputIndex]))
-   {
-      prefs.remove(PREF_KEY_CH_POLARITY[inputIndex]);
-   }
+   resetChannelToDefaultsInPrefs(&prefs, inputIndex);
    prefs.end();
 
    applyChannelConfigToSensor();
@@ -918,6 +952,7 @@ void clearChannelSettings(size_t inputIndex)
 ///
 bool tryParseChannelVoltage(const char* text, bool* outIs240V)
 {
+   ASSERT(text != nullptr);
    ASSERT(outIs240V != nullptr);
 
    if (strcasecmp(text, "120") == 0 || strcasecmp(text, "120v") == 0)
@@ -942,6 +977,8 @@ bool tryParseChannelVoltage(const char* text, bool* outIs240V)
 ///
 bool isClearLocationValue(const char* text)
 {
+   ASSERT(text != nullptr);
+
    return strcmp(text, "-") == 0 ||
           strcasecmp(text, "none") == 0 ||
           strcasecmp(text, "off") == 0 ||
@@ -977,6 +1014,36 @@ int findDuplicateChannel(size_t inputIndex, const char* loc)
 
 ///
 /// <summary>
+/// Validates a candidate channel location entered in the interactive shell, printing an
+/// error message to the shell when invalid (contains '/' or duplicates another channel).
+/// </summary>
+/// <param name="inputIndex">Channel index being edited (0 to 15).</param>
+/// <param name="newLoc">Candidate location string (empty to clear).</param>
+/// <returns>True if valid; false if an error was printed.</returns>
+///
+bool validateChannelLocationForShell(size_t inputIndex, const char* newLoc)
+{
+   ASSERT(newLoc != nullptr);
+
+   if (strchr(newLoc, '/') != nullptr)
+   {
+      DeviceServerClient::shell().println("Error: circuit name must not contain '/'.");
+      return false;
+   }
+
+   int duplicateChannel = findDuplicateChannel(inputIndex, newLoc);
+   if (duplicateChannel >= 0)
+   {
+      DeviceServerClient::shell().println(
+         ("Error: \"" + String(newLoc) + "\" is already used by channel " + String(duplicateChannel + 1) + ".").c_str());
+      return false;
+   }
+
+   return true;
+}
+
+///
+/// <summary>
 /// Handles the shell answer for a single-channel location prompt ("sc <1-16>").
 /// Pressing Return (empty input) keeps the previous location; "-", "none", or "off" clears it.
 /// </summary>
@@ -990,17 +1057,8 @@ void onSingleChannelLocationAnswer(const char* line)
    if (input.length() > 0)
    {
       const char* newLoc = isClearLocationValue(input.c_str()) ? "" : input.c_str();
-      if (strchr(newLoc, '/') != nullptr)
+      if (!validateChannelLocationForShell(interactivePromptIndex, newLoc))
       {
-         DeviceServerClient::shell().println("Error: circuit name must not contain '/'.");
-         sendSingleChannelLocationPrompt();
-         return;
-      }
-      int duplicateChannel = findDuplicateChannel(interactivePromptIndex, newLoc);
-      if (duplicateChannel >= 0)
-      {
-         DeviceServerClient::shell().println(
-            ("Error: \"" + String(newLoc) + "\" is already used by channel " + String(duplicateChannel + 1) + ".").c_str());
          sendSingleChannelLocationPrompt();
          return;
       }
@@ -1037,7 +1095,6 @@ void onSingleChannelAmpsAnswer(const char* line)
    String input = String(line);
    input.trim();
 
-   float rating = ctAmps[interactivePromptIndex];
    if (input.length() > 0)
    {
       float parsed = input.toFloat();
@@ -1047,8 +1104,7 @@ void onSingleChannelAmpsAnswer(const char* line)
          sendSingleChannelAmpsPrompt();
          return;
       }
-      rating = resolveCtAmpsPerVolt(parsed);
-      saveCtAmps(interactivePromptIndex, rating);
+      saveCtAmps(interactivePromptIndex, resolveCtAmpsPerVolt(parsed));
    }
 
    sendSingleChannelVoltagePrompt();
@@ -1112,7 +1168,7 @@ void sendSingleChannelVoltagePrompt()
 ///
 void sendSingleChannelAmpsPrompt()
 {
-   int currentAmps = displayAmpsForScale(ctAmps[interactivePromptIndex]);
+   uint16_t currentAmps = displayAmpsForScale(ctAmps[interactivePromptIndex]);
    String label = "Enter a" + String(interactivePromptIndex + 1);
    if (ctLocations[interactivePromptIndex][0] != '\0')
    {
@@ -1139,17 +1195,8 @@ void onInteractiveLocationItemAnswer(const char* line)
    if (input.length() > 0)
    {
       const char* newLoc = isClearLocationValue(input.c_str()) ? "" : input.c_str();
-      if (strchr(newLoc, '/') != nullptr)
+      if (!validateChannelLocationForShell(interactivePromptIndex, newLoc))
       {
-         DeviceServerClient::shell().println("Error: circuit name must not contain '/'.");
-         sendNextLocationPrompt();
-         return;
-      }
-      int duplicateChannel = findDuplicateChannel(interactivePromptIndex, newLoc);
-      if (duplicateChannel >= 0)
-      {
-         DeviceServerClient::shell().println(
-            ("Error: \"" + String(newLoc) + "\" is already used by channel " + String(duplicateChannel + 1) + ".").c_str());
          sendNextLocationPrompt();
          return;
       }
@@ -1246,7 +1293,7 @@ void sendNextAmpsPrompt()
       return;
    }
 
-   int currentAmps = displayAmpsForScale(ctAmps[interactivePromptIndex]);
+   uint16_t currentAmps = displayAmpsForScale(ctAmps[interactivePromptIndex]);
    String label = "Enter a" + String(interactivePromptIndex + 1) + " (" + String(ctLocations[interactivePromptIndex]) + ") [" + String(currentAmps) + "]: ";
    DeviceServerClient::shell().print(label);
    DeviceServerClient::shell().flushOutput();
@@ -1314,13 +1361,10 @@ std::string getExtraConfigText()
    String tableOutput = table.formatHeader();
    for (size_t i = 0; i < NUM_CT_INPUTS; i++)
    {
-      const char* ctName = ctTypeIndices[i] < NUM_AMP_OPTIONS
-         ? CT_TYPE_TABLE[ctTypeIndices[i]].displayName
-         : "custom";
       tableOutput += table.formatRow(
          static_cast<uint16_t>(i + 1),
          ctLocations[i],
-         ctName,
+         ctTypeNameForChannel(i),
          displayAmpsForScale(ctAmps[i]),
          ct240V[i] ? "240V" : "120V");
    }
@@ -1462,47 +1506,10 @@ void beforeImportConfig(JsonObjectConst in)
    Preferences prefs;
    prefs.begin(PREF_NAMESPACE, false);
    deviceUnit = 0;
-   if (prefs.isKey(PREF_KEY_DEVICE_UNIT))
-   {
-      prefs.remove(PREF_KEY_DEVICE_UNIT);
-   }
+   removePrefKeyIfPresent(&prefs, PREF_KEY_DEVICE_UNIT);
    for (size_t i = 0; i < NUM_CT_INPUTS; i++)
    {
-      powerSensor.resetChannelAutoCalibration(i);
-
-      ctLocations[i][0] = '\0';
-      ctAmps[i] = DEFAULT_CT_AMPS;
-      ctTypeIndices[i] = DEFAULT_CT_TYPE_INDEX;
-      ct240V[i] = false;
-
-      if (prefs.isKey(PREF_KEY_CT_LOCATION[i]))
-      {
-         prefs.remove(PREF_KEY_CT_LOCATION[i]);
-      }
-      if (prefs.isKey(PREF_KEY_CT_AMPS[i]))
-      {
-         prefs.remove(PREF_KEY_CT_AMPS[i]);
-      }
-      if (prefs.isKey(PREF_KEY_CT_TYPE[i]))
-      {
-         prefs.remove(PREF_KEY_CT_TYPE[i]);
-      }
-      if (prefs.isKey(PREF_KEY_CT_240V[i]))
-      {
-         prefs.remove(PREF_KEY_CT_240V[i]);
-      }
-      if (prefs.isKey(PREF_KEY_CH_PHASE_DEG[i]))
-      {
-         prefs.remove(PREF_KEY_CH_PHASE_DEG[i]);
-      }
-      if (prefs.isKey(PREF_KEY_CH_PHASE_MODE[i]))
-      {
-         prefs.remove(PREF_KEY_CH_PHASE_MODE[i]);
-      }
-      if (prefs.isKey(PREF_KEY_CH_POLARITY[i]))
-      {
-         prefs.remove(PREF_KEY_CH_POLARITY[i]);
-      }
+      resetChannelToDefaultsInPrefs(&prefs, i);
    }
    prefs.end();
 }
@@ -1586,10 +1593,7 @@ bool saveDeviceUnit(uint8_t unit)
    bool saved = true;
    if (unit == 0)
    {
-      if (prefs.isKey(PREF_KEY_DEVICE_UNIT))
-      {
-         prefs.remove(PREF_KEY_DEVICE_UNIT);
-      }
+      removePrefKeyIfPresent(&prefs, PREF_KEY_DEVICE_UNIT);
       deviceUnit = 0;
    }
    else if (prefs.putUChar(PREF_KEY_DEVICE_UNIT, unit) == 0)
@@ -1657,7 +1661,7 @@ bool trySetExtraConfig(const std::string& key, const std::string& value, std::st
 
       char* unitEnd = nullptr;
       long unitVal = std::strtol(value.c_str(), &unitEnd, 10);
-      if (unitEnd == value.c_str() || *unitEnd != '\0' || unitVal < 1 || unitVal > static_cast<long>(NUM_DEVICE_UNITS))
+      if (unitEnd == value.c_str() || *unitEnd != '\0' || unitVal < 1 || unitVal > NUM_DEVICE_UNITS)
       {
          result = "Error: unit must be 1-" + std::to_string(NUM_DEVICE_UNITS) + " or none";
          return true;
@@ -1818,7 +1822,7 @@ bool trySetExtraConfig(const std::string& key, const std::string& value, std::st
          float entered = std::strtof(value.c_str(), nullptr);
          if (entered <= 0.0f)
          {
-            result = "Error: " + shortAmpsKey + " must be a positive CT rating (e.g. 20, 30, 100, 100R, 150)";
+            result = "Error: " + shortAmpsKey + " must be a positive CT rating (e.g. 20, 30, 100)";
             return true;
          }
 
@@ -1897,7 +1901,7 @@ enum class DisplayValueMode : uint8_t
 constexpr float LINE_VOLTAGE_DISPLAY_HYSTERESIS_V = 0.08f;
 constexpr size_t VALUE_COL_WIDTH = 8;
 Format rowIndexFormat("## ", Format::Alignment::RIGHT);
-Format rowLocationFormat(LOCATION_COL_WIDTH, Format::Alignment::LEFT);
+Format rowLocationFormat(LOCATION_COL_WIDTH);
 Format rowAmpsFormat(" ###.# A", Format::Alignment::RIGHT);
 Format rowWattsFormat(" ##### W", Format::Alignment::RIGHT);
 Format rowVoltsFormat(" ##### V", Format::Alignment::RIGHT);
@@ -2032,12 +2036,43 @@ int16_t computeTableStartY()
 
 ///
 /// <summary>
-/// Draws the footer row with the device location in the lower left and firmware
-/// version in the lower right, and updates the lower-left location tap target.
+/// Truncates text with a trailing ".." if its rendered pixel width at the current
+/// display text size exceeds maxWidth.
+/// </summary>
+/// <param name="text">Text string to fit.</param>
+/// <param name="maxWidth">Maximum allowed width in pixels.</param>
+/// <returns>Original text if it fits, or the truncated text ending in "..".</returns>
+///
+String truncateDisplayText(const String& text, int16_t maxWidth)
+{
+   if (maxWidth <= 0 || sketch.arduino.display.textWidth(text.c_str()) <= maxWidth)
+   {
+      return text;
+   }
+
+   String truncated = text;
+   while (truncated.length() > 1 && sketch.arduino.display.textWidth((truncated + "..").c_str()) > maxWidth)
+   {
+      truncated.remove(truncated.length() - 1);
+   }
+   truncated += "..";
+   return truncated;
+}
+
+///
+/// <summary>
+/// Draws the footer row with the device location (and optional display-only unit badge)
+/// in the lower left and firmware version in the lower right, and updates the lower-left
+/// location tap target.
 /// </summary>
 ///
 void drawFooter()
 {
+   constexpr int16_t FOOTER_TEXT_GAP = 12;
+   constexpr int16_t FOOTER_TAP_PAD_X = 16;
+   constexpr int16_t FOOTER_MIN_TAP_WIDTH = 120;
+   constexpr int16_t FOOTER_VERSION_GAP = 8;
+
    const int16_t screenW = sketch.arduino.width();
    const int16_t screenH = sketch.arduino.height();
    const int16_t locH = sketch.arduino.charH(TABLE_TEXT_SIZE);
@@ -2062,22 +2097,17 @@ void drawFooter()
    }
    sketch.arduino.setTextSize(TABLE_TEXT_SIZE);
    const int16_t unitW = sketch.arduino.display.textWidth(unitLabel.c_str());
-   const int16_t maxLocW = screenW - versionW - unitW - 12;
-   if (maxLocW > 0 && sketch.arduino.display.textWidth(locLabel.c_str()) > maxLocW)
-   {
-      while (locLabel.length() > 1 && sketch.arduino.display.textWidth((locLabel + "..").c_str()) > maxLocW)
-      {
-         locLabel.remove(locLabel.length() - 1);
-      }
-      locLabel += "..";
-   }
+   const int16_t maxLocW = screenW - versionW - unitW - FOOTER_TEXT_GAP;
+   locLabel = truncateDisplayText(locLabel, maxLocW);
 
    sketch.arduino.setCursor(0, screenH - locH);
    sketch.arduino.print(locLabel.c_str(), hasLocation ? Color::CYAN : Color::GRAY);
    sketch.arduino.print(unitLabel.c_str(), Color::LIGHTGRAY);
 
    const int16_t locW = sketch.arduino.display.textWidth(locLabel.c_str()) + unitW;
-   const int16_t tapW = std::min<int16_t>(std::max<int16_t>(locW + 16, 120), screenW - versionW - 8);
+   const int16_t tapW = std::min<int16_t>(
+      std::max<int16_t>(locW + FOOTER_TAP_PAD_X, FOOTER_MIN_TAP_WIDTH),
+      screenW - versionW - FOOTER_VERSION_GAP);
    const int16_t tapTop = screenH - footerH - TELEMETRY_BUTTON_GAP;
    mainLocationRect = Rect16(0, tapTop, tapW, screenH - tapTop);
 }
@@ -2086,7 +2116,7 @@ void drawFooter()
 constexpr uint16_t DISPLAY_DIM_TIMEOUT_M = 5;
 constexpr float DISPLAY_ON_LEVEL = 0.50f;
 constexpr float DISPLAY_DIM_LEVEL = 0.05f;
-constexpr uint16_t SETTINGS_PROMPT_TIMEOUT_M = 10;
+constexpr uint16_t DISPLAY_REVERT_TIMEOUT_M = 10;
 
 constexpr int16_t SETTINGS_MARGIN_X = 8;
 constexpr int16_t SETTINGS_GAP = 8;
@@ -2146,7 +2176,8 @@ constexpr uint16_t SWAP_HOLD_MS = 500;
 constexpr uint16_t PAUSE_HOLD_MS = 1000;
 constexpr size_t NO_SWAP_CHANNEL = NUM_CT_INPUTS;
 
-Timer displayDimTimer(DISPLAY_DIM_TIMEOUT_M * 60UL * 1000UL);
+Timer displayDimTimer(DISPLAY_DIM_TIMEOUT_M * MS_PER_MINUTE);
+Timer mainScreenRevertTimer(DISPLAY_REVERT_TIMEOUT_M * MS_PER_MINUTE);
 Timer channelHoldTimer(SWAP_HOLD_MS);
 Timer powerHeaderHoldTimer(PAUSE_HOLD_MS);
 bool displayDimmed = false;
@@ -2297,7 +2328,7 @@ void drawMainLineVoltage(bool forceRedraw = false)
       {
          lineVoltageField.invalidate();
       }
-      lineVoltageField.draw(displayedLineVoltage, Color::VALUE);
+      lineVoltageField.draw(displayedLineVoltage);
    }
    else
    {
@@ -2470,15 +2501,7 @@ void drawSettingsChannelBox(size_t index)
          textSize = FOOTER_SIZE;
          sketch.arduino.setTextSize(textSize);
          const int16_t prefixW = sketch.arduino.display.textWidth((numStr + " ").c_str());
-         const int16_t maxNameW = maxTextW - prefixW;
-         if (sketch.arduino.display.textWidth(displayName.c_str()) > maxNameW)
-         {
-            while (displayName.length() > 1 && sketch.arduino.display.textWidth((displayName + "..").c_str()) > maxNameW)
-            {
-               displayName.remove(displayName.length() - 1);
-            }
-            displayName += "..";
-         }
+         displayName = truncateDisplayText(displayName, maxTextW - prefixW);
       }
    }
    else
@@ -2713,12 +2736,15 @@ void drawSettingsView()
    const int16_t screenH = sketch.arduino.height();
    const int16_t contentW = screenW - 2 * SETTINGS_MARGIN_X;
 
+   constexpr int16_t SETTINGS_LABEL_GAP = 4;
+   constexpr int16_t SETTINGS_MIN_OPTION_BOX_HEIGHT = 32;
+
    int16_t y = sketch.arduino.charH(HEADER_SIZE) + SETTINGS_GAP;
 
    // Upper portion: 16 channel buttons (2 columns x 8 rows: 1-8 left, 9-16 right)
    settingsChannelHeaderY = y;
    drawSettingsChannelHeader();
-   y = settingsChannelHeaderY + sketch.arduino.charH(FOOTER_SIZE) + 4;
+   y = settingsChannelHeaderY + sketch.arduino.charH(FOOTER_SIZE) + SETTINGS_LABEL_GAP;
 
    const int16_t chBoxW = (contentW - static_cast<int16_t>(CHANNEL_GRID_COLS - 1) * SETTINGS_GAP) / static_cast<int16_t>(CHANNEL_GRID_COLS);
    const int16_t chBoxH = SETTINGS_CH_BOX_HEIGHT;
@@ -2738,16 +2764,28 @@ void drawSettingsView()
    // Bottom full-width OK button
    const int16_t okBoxH = SETTINGS_OK_BOX_HEIGHT;
    okBoxRect = Rect16(SETTINGS_MARGIN_X, screenH - SETTINGS_MARGIN_X - okBoxH, contentW, okBoxH);
-   sketch.arduino.display.fillRoundRect(okBoxRect.left(), okBoxRect.top(), okBoxRect.width, okBoxRect.height, SETTINGS_CORNER_RADIUS, static_cast<uint16_t>(Color::DARKGREEN));
-   sketch.arduino.display.drawRoundRect(okBoxRect.left(), okBoxRect.top(), okBoxRect.width, okBoxRect.height, SETTINGS_CORNER_RADIUS, static_cast<uint16_t>(Color::WHITE));
+   sketch.arduino.display.fillRoundRect(
+      okBoxRect.left(),
+      okBoxRect.top(),
+      okBoxRect.width,
+      okBoxRect.height,
+      SETTINGS_CORNER_RADIUS,
+      static_cast<uint16_t>(Color::DARKGREEN));
+   sketch.arduino.display.drawRoundRect(
+      okBoxRect.left(),
+      okBoxRect.top(),
+      okBoxRect.width,
+      okBoxRect.height,
+      SETTINGS_CORNER_RADIUS,
+      static_cast<uint16_t>(Color::WHITE));
 
    // Selected channel's CT type and 120V/240V voltage sections
    const int16_t footerH = sketch.arduino.charH(FOOTER_SIZE);
    const int16_t sectionOverhead =
-      (footerH + 4) +
+      (footerH + SETTINGS_LABEL_GAP) +
       static_cast<int16_t>(AMP_GRID_ROWS - 1) * SETTINGS_GAP +
       SETTINGS_SECTION_GAP +
-      (footerH + 4) +
+      (footerH + SETTINGS_LABEL_GAP) +
       SETTINGS_SECTION_GAP;
    const int16_t availButtonRowsH = okBoxRect.top() - y - sectionOverhead;
    int16_t optionBoxH = availButtonRowsH / static_cast<int16_t>(AMP_GRID_ROWS + 1);
@@ -2755,15 +2793,15 @@ void drawSettingsView()
    {
       optionBoxH = SETTINGS_OPTION_BOX_HEIGHT;
    }
-   if (optionBoxH < 32)
+   if (optionBoxH < SETTINGS_MIN_OPTION_BOX_HEIGHT)
    {
-      optionBoxH = 32;
+      optionBoxH = SETTINGS_MIN_OPTION_BOX_HEIGHT;
    }
 
    sketch.arduino.setTextSize(FOOTER_SIZE);
    sketch.arduino.setCursor(SETTINGS_MARGIN_X, y);
    sketch.arduino.println("CT Type", Color::SUB_LABEL);
-   y = sketch.arduino.getCursorY() + 4;
+   y = sketch.arduino.getCursorY() + SETTINGS_LABEL_GAP;
 
    const int16_t ampBoxH = optionBoxH;
    const int16_t ampBoxW = (contentW - static_cast<int16_t>(AMP_GRID_COLS - 1) * SETTINGS_GAP) / static_cast<int16_t>(AMP_GRID_COLS);
@@ -2783,7 +2821,7 @@ void drawSettingsView()
    sketch.arduino.setTextSize(FOOTER_SIZE);
    sketch.arduino.setCursor(SETTINGS_MARGIN_X, y);
    sketch.arduino.println("Voltage", Color::SUB_LABEL);
-   y = sketch.arduino.getCursorY() + 4;
+   y = sketch.arduino.getCursorY() + SETTINGS_LABEL_GAP;
 
    const int16_t voltBoxW = (contentW - static_cast<int16_t>(NUM_VOLTAGE_OPTIONS - 1) * SETTINGS_GAP) / static_cast<int16_t>(NUM_VOLTAGE_OPTIONS);
    const int16_t voltBoxH = optionBoxH;
@@ -2806,23 +2844,6 @@ void drawSettingsView()
 
 ///
 /// <summary>
-/// Opens the on-screen touch keyboard for runtime Settings prompts with a Cancel key and
-/// a long inactivity timeout, returning an empty string on cancel or timeout instead of
-/// rebooting into safe mode.
-/// </summary>
-/// <param name="title">Heading text drawn at the top of the screen.</param>
-/// <param name="initialValue">Optional initial text pre-populated into the input box.</param>
-/// <param name="allowEmpty">True to allow submitting an empty box via OK.</param>
-/// <param name="outCancelled">Optional pointer set to true if the user cancelled or timed out.</param>
-/// <returns>The trimmed string entered by the user, or an empty string if empty, cancelled, or timed out.</returns>
-///
-String promptSettingsTouchText(const char* title, const String& initialValue, bool allowEmpty = false, bool* outCancelled = nullptr)
-{
-   return sketch.arduino.promptTouchText(title, initialValue, SETTINGS_PROMPT_TIMEOUT_M * 60UL * 1000UL, true, allowEmpty, outCancelled);
-}
-
-///
-/// <summary>
 /// Edits the device location and optional display-only unit, persists changes, and refreshes
 /// telemetry topics when the location changes.
 /// </summary>
@@ -2837,8 +2858,15 @@ void editDeviceLocationTouch()
    {
       bool cancelled = false;
       String entered = sketch.arduino.promptTouchText(
-         kbTitle.c_str(), initialText, SETTINGS_PROMPT_TIMEOUT_M * 60UL * 1000UL,
-         true, false, &cancelled, &selectedUnit, NUM_DEVICE_UNITS, "Unit:");
+         kbTitle.c_str(),
+         initialText,
+         DISPLAY_REVERT_TIMEOUT_M * MS_PER_MINUTE,
+         true,
+         false,
+         &cancelled,
+         &selectedUnit,
+         NUM_DEVICE_UNITS,
+         "Unit:");
       if (cancelled)
       {
          return;
@@ -2866,30 +2894,48 @@ void editDeviceLocationTouch()
 ///
 /// <summary>
 /// Opens the on-screen touch numeric keypad to calibrate AC line voltage (vScale)
-/// directly on the device, persisting the new calibration scale to NVS immediately.
+/// directly on the device or reset vScale back to DEFAULT_VOLTAGE_SCALE, persisting
+/// the change to NVS immediately.
 /// </summary>
 ///
 void editLineVoltageTouch()
 {
    std::ostringstream title;
-   title << std::fixed;
-   title.precision(1);
-   title << "Line Voltage (" << powerSensor.lineVoltage() << "V)";
+   if (powerSensor.voltageConnected())
+   {
+      title << std::fixed;
+      title.precision(1);
+      title << "Line Voltage (" << powerSensor.lineVoltage() << "V)";
+   }
+   else
+   {
+      title << "Line Voltage";
+   }
    std::string promptTitle = title.str();
 
    while (true)
    {
       bool cancelled = false;
+      bool resetToDefault = false;
       String entered = sketch.arduino.promptTouchNumber(
          promptTitle.c_str(),
          "",
          true,
-         SETTINGS_PROMPT_TIMEOUT_M * 60UL * 1000UL,
+         DISPLAY_REVERT_TIMEOUT_M * MS_PER_MINUTE,
          true,
          false,
-         &cancelled);
+         &cancelled,
+         "Reset to Default",
+         &resetToDefault);
       if (cancelled)
       {
+         return;
+      }
+
+      if (resetToDefault)
+      {
+         saveVoltageScale(MuxAdcPowerSensor::DEFAULT_VOLTAGE_SCALE);
+         displayedLineVoltage = NAN;
          return;
       }
 
@@ -2918,13 +2964,21 @@ void editLineVoltageTouch()
 ///
 void editChannelLocationTouch(size_t ch)
 {
+   ASSERT(ch < NUM_CT_INPUTS);
+
    String kbTitle = "Location " + String(ch + 1);
    String initialText = String(ctLocations[ch]);
 
    while (true)
    {
       bool cancelled = false;
-      String entered = promptSettingsTouchText(kbTitle.c_str(), initialText, true, &cancelled);
+      String entered = sketch.arduino.promptTouchText(
+         kbTitle.c_str(),
+         initialText,
+         DISPLAY_REVERT_TIMEOUT_M * MS_PER_MINUTE,
+         true,
+         true,
+         &cancelled);
       if (cancelled)
       {
          return;
@@ -3018,9 +3072,9 @@ constexpr std::array<Color, NUM_AMP_OPTIONS> CT_TYPE_COLORS = {
 /// <param name="volts">Configured circuit voltage (120 or 240).</param>
 /// <returns>Display color for the voltage value.</returns>
 ///
-Color colorForVoltage(int volts)
+Color colorForVoltage(uint16_t volts)
 {
-   return volts >= 240 ? Color::ORANGE : Color::LIME;
+   return volts >= CIRCUIT_VOLTAGE_240V ? Color::ORANGE : Color::LIME;
 }
 
 ///
@@ -3075,10 +3129,13 @@ void drawChannelValueRow(
    bool physicallyConnected,
    float amps,
    float watts,
-   int volts,
+   uint16_t volts,
    const char* ctType,
    bool topicError)
 {
+   ASSERT(label != nullptr);
+   ASSERT(ctType != nullptr);
+
    std::string displayLabel(label);
    if (displayLabel.length() > LOCATION_COL_WIDTH)
    {
@@ -3176,18 +3233,15 @@ void updateDisplay()
    {
       bool physicallyConnected = powerSensor.isPhysicallyConnected(i);
       Color indexColor = physicallyConnected ? Color::WHITE : Color::SUB_LABEL;
-      const char* ctTypeName = ctTypeIndices[i] < NUM_AMP_OPTIONS
-         ? CT_TYPE_TABLE[ctTypeIndices[i]].displayName
-         : "custom";
-      sketch.arduino.print(static_cast<int>(i + 1), rowIndexFormat, indexColor);
+      sketch.arduino.print(i + 1, rowIndexFormat, indexColor);
       drawChannelValueRow(
          ctLocations[i],
          powerSensor.isConnected(i),
          physicallyConnected,
          powerSensor.amps(i),
          powerSensor.watts(i),
-         ct240V[i] ? 240 : 120,
-         ctTypeName,
+         ct240V[i] ? CIRCUIT_VOLTAGE_240V : CIRCUIT_VOLTAGE_120V,
+         ctTypeNameForChannel(i),
          isChannelTopicError(channelTopics[i]));
    }
 
@@ -3201,7 +3255,7 @@ void updateDisplay()
          false,
          powerSensor.derivedAmps(d),
          powerSensor.derivedWatts(d),
-         120,
+         CIRCUIT_VOLTAGE_120V,
          "derived",
          isChannelTopicError(derivedPowerTopics[d]));
    }
@@ -3213,7 +3267,7 @@ void updateDisplay()
 /// <summary>
 /// Sets the display backlight brightness level (0.0 to 1.0), updates dimmed state,
 /// switches CPU speed between full speed (awake) and half speed (dimmed/off), and
-/// resets the inactivity dim timer whenever the display is awake.
+/// resets the inactivity dim and screen-revert timers whenever the display is awake.
 /// </summary>
 /// <param name="level">Target backlight level from 0.0 (off) to 1.0 (full).</param>
 /// <param name="dimmed">True if the display is dimmed or off; false if awake.</param>
@@ -3256,6 +3310,7 @@ void setDisplayBacklight(float level, bool dimmed)
    if (!dimmed)
    {
       displayDimTimer.reset();
+      mainScreenRevertTimer.reset();
    }
 }
 
@@ -3309,6 +3364,8 @@ constexpr std::array<DeviceServerClient::CommandInfo, 3> SKETCH_COMMANDS = { {
 ///
 void onSketchCommand(const char* command)
 {
+   ASSERT(command != nullptr);
+
    std::istringstream stream(command);
    std::string verb;
    std::string arg;
@@ -3371,10 +3428,82 @@ void onSketchCommand(const char* command)
 
 ///
 /// <summary>
+/// Reverts the display to the main power view showing Watts, clearing any active
+/// settings or swap state.
+/// </summary>
+/// <param name="forceMainFrame">True to always redraw the full main frame (e.g. after a modal screen).</param>
+///
+void revertToMainWattsScreen(bool forceMainFrame = false)
+{
+   bool needMainFrame = forceMainFrame || showingSettings;
+   swapSourceChannel = NO_SWAP_CHANNEL;
+   heldChannel = NO_SWAP_CHANNEL;
+   holdTriggeredSwap = false;
+   holdingPowerHeader = false;
+   holdTriggeredPause = false;
+   showingSettings = false;
+   displayValueMode = DisplayValueMode::WATTS;
+
+   if (needMainFrame)
+   {
+      sketch.arduino.startWrite();
+      drawMainFrame();
+      updateDisplay();
+      sketch.arduino.endWrite();
+   }
+   else
+   {
+      updateDisplay();
+   }
+}
+
+///
+/// <summary>
+/// Completes a modal touch prompt (keyboard or numeric keypad): waits for finger release,
+/// syncs CT plug states, and either reverts straight to the dimmed main Watts screen on
+/// inactivity timeout or resets idle timers and redraws the caller's screen.
+/// </summary>
+/// <param name="returnToSettings">True to redraw the Configure view when not timed out; false for the main view.</param>
+///
+void finishTouchModal(bool returnToSettings)
+{
+   lgfx::touch_point_t tp;
+   while (sketch.arduino.display.getTouch(&tp) > 0)
+   {
+      delay(10);
+   }
+   wasTouching = false;
+   syncLastPhysicalConnected();
+
+   if (sketch.arduino.lastPromptTimedOut())
+   {
+      revertToMainWattsScreen(true);
+      setDisplayBacklight(DISPLAY_DIM_LEVEL, true);
+      return;
+   }
+
+   displayDimTimer.reset();
+   mainScreenRevertTimer.reset();
+   if (returnToSettings)
+   {
+      drawSettingsView();
+   }
+   else
+   {
+      sketch.arduino.startWrite();
+      drawMainFrame();
+      updateDisplay();
+      sketch.arduino.endWrite();
+   }
+}
+
+///
+/// <summary>
 /// Polls capacitive touch input and sensor plug/unplug state to dim the backlight after
-/// inactivity, wake to active brightness on touch or plug/unplug activity, cycle the main
-/// view between Watts, Amps, Volts, and CT type, and open/close the gear settings view to
-/// edit channel settings.
+/// inactivity, revert all views to the main Watts screen after the 10-minute idle timeout,
+/// wake to active brightness on touch or plug/unplug activity, cycle the main view between
+/// Watts, Amps, Volts, and CT type, and open/close the gear settings view to edit channel
+/// settings.
 /// </summary>
 ///
 void handleTouch()
@@ -3410,6 +3539,7 @@ void handleTouch()
    if (plugStateChanged)
    {
       displayDimTimer.reset();
+      mainScreenRevertTimer.reset();
       if (displayDimmed)
       {
          setDisplayBacklight(DISPLAY_ON_LEVEL, false);
@@ -3446,6 +3576,7 @@ void handleTouch()
    if (touched)
    {
       displayDimTimer.reset();
+      mainScreenRevertTimer.reset();
    }
    else
    {
@@ -3492,6 +3623,10 @@ void handleTouch()
       {
          setDisplayBacklight(DISPLAY_DIM_LEVEL, true);
       }
+      if ((showingSettings || displayValueMode != DisplayValueMode::WATTS) && mainScreenRevertTimer.ready())
+      {
+         revertToMainWattsScreen();
+      }
       return;
    }
 
@@ -3515,20 +3650,11 @@ void handleTouch()
       }
       else if (inRect(mainVoltageRect, tp.x, tp.y))
       {
-         if (powerSensor.voltageConnected())
+         bool hasCustomScale = std::fabs(powerSensor.voltageScale() - MuxAdcPowerSensor::DEFAULT_VOLTAGE_SCALE) >= 0.5f;
+         if (powerSensor.voltageConnected() || hasCustomScale)
          {
             editLineVoltageTouch();
-            while (sketch.arduino.display.getTouch(&tp) > 0)
-            {
-               delay(10);
-            }
-            wasTouching = false;
-            syncLastPhysicalConnected();
-            displayDimTimer.reset();
-            sketch.arduino.startWrite();
-            drawMainFrame();
-            updateDisplay();
-            sketch.arduino.endWrite();
+            finishTouchModal(false);
          }
       }
       else if (onPowerHeader(tp.x, tp.y))
@@ -3543,17 +3669,7 @@ void handleTouch()
       else if (inRect(mainLocationRect, tp.x, tp.y))
       {
          editDeviceLocationTouch();
-         while (sketch.arduino.display.getTouch(&tp) > 0)
-         {
-            delay(10);
-         }
-         wasTouching = false;
-         syncLastPhysicalConnected();
-         displayDimTimer.reset();
-         sketch.arduino.startWrite();
-         drawMainFrame();
-         updateDisplay();
-         sketch.arduino.endWrite();
+         finishTouchModal(false);
       }
       else if (!telemetryEnabled && inRect(telemetryButtonRect, tp.x, tp.y))
       {
@@ -3606,14 +3722,7 @@ void handleTouch()
                heldChannel = NO_SWAP_CHANNEL;
                holdTriggeredSwap = false;
                editChannelLocationTouch(selectedSettingsChannel);
-               while (sketch.arduino.display.getTouch(&tp) > 0)
-               {
-                  delay(10);
-               }
-               wasTouching = false;
-               syncLastPhysicalConnected();
-               displayDimTimer.reset();
-               drawSettingsView();
+               finishTouchModal(true);
                return;
             }
 
@@ -3624,17 +3733,7 @@ void handleTouch()
                if (!isChannelAtDefaults(selectedSettingsChannel))
                {
                   clearChannelSettings(selectedSettingsChannel);
-                  sketch.arduino.startWrite();
-                  drawSettingsChannelBox(selectedSettingsChannel);
-                  for (size_t opt = 0; opt < NUM_DISPLAY_AMP_OPTIONS; opt++)
-                  {
-                     drawSettingsAmpBox(opt);
-                  }
-                  for (size_t opt = 0; opt < NUM_VOLTAGE_OPTIONS; opt++)
-                  {
-                     drawSettingsVoltageBox(opt);
-                  }
-                  sketch.arduino.endWrite();
+                  drawSettingsSelectedChannelDetails();
                }
                return;
             }
@@ -3716,7 +3815,8 @@ void setup()
 
    sketch.addSensor("PowerSensor", []() { return powerSensor.begin(); });
    sketch.setValueSource([]() { return hasPrimaryTelemetryChannel ? powerSensor.watts(primaryTelemetryChannel) : NAN; });
-   sketch.onSiteResolved([]() {
+   sketch.onSiteResolved([]()
+   {
       telemetryTopicsResolved = true;
       refreshTelemetryTopics();
    });
@@ -3732,7 +3832,7 @@ void setup()
    setDisplayBacklight(DISPLAY_ON_LEVEL, false);
    sketch.completeInitialization();
 
-   // Draw static heading, info boxes, telemetry button, and footer after completeInitialization() clears the startup screen
+   // Draw static heading, live AC voltage, gear icon, telemetry button, and footer after completeInitialization() clears the startup screen
    drawMainFrame();
 
    displayReady = true;
@@ -3740,6 +3840,7 @@ void setup()
    syncLastPhysicalConnected();
    lastVoltageConnected = powerSensor.voltageConnected();
    displayDimTimer.reset();
+   mainScreenRevertTimer.reset();
 }
 
 void loop()
