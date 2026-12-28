@@ -14,6 +14,7 @@
 
 #include "ArduinoBase.h"
 #include "DeviceHealth.h"
+#include "HostedFirmwareUpdater.h"
 #include "Logger.h"
 #include "OTAUpdater.h"
 #include "SerialX.h"
@@ -730,6 +731,11 @@ protected:
       else
       {
          _arduino->printInitValue("FAILED", Color::RED);
+      }
+
+      if (_config.enableOTA)
+      {
+         HostedFirmwareUpdater::updateIfNeeded(_arduino);
       }
    }
 
