@@ -15,6 +15,7 @@
 #include <WiFiClientSecure.h>
 #include <HTTPUpdate.h>
 #include <Update.h>
+#include <esp_heap_caps.h>
 #include <esp_ota_ops.h>
 #include <esp_task_wdt.h>
 
@@ -133,6 +134,10 @@ private:
    // TCP connection open, this fails cleanly before the 60s task watchdog trips.
    static constexpr uint32_t _STALL_TIMEOUT_MS = 15000;
 
+   // Minimum free PSRAM to leave available when buffering the full firmware image in
+   // PSRAM before flashing. Boards without enough PSRAM fall back to direct streaming.
+   static constexpr size_t _PSRAM_HEADROOM_BYTES = 512 * 1024;
+
    /// <summary>The OTAUpdater most recently constructed, targeted by requestActiveUpdate().</summary>
    static inline OTAUpdater* _active = nullptr;
 
@@ -157,7 +162,7 @@ private:
 #ifdef ARDUINO_DISPLAY_SUPPORTED
    ArduinoWithDisplay* _arduino;
    Format _percentFormat{ "###%", Format::Alignment::RIGHT };
-   int16_t _downloadRowY = 0;
+   int16_t _progressRowY = 0;
    int16_t _progressBarY = 0;
 
    /// <summary>
@@ -304,6 +309,16 @@ private:
    void _performUpdate();
 
 #ifdef ARDUINO_DISPLAY_SUPPORTED
+   ///
+   /// <summary>
+   /// Draws a progress stage label (e.g. "Downloading..." or "Installing...") and an empty
+   /// progress bar track, resetting progress redraw throttling for the new stage.
+   /// </summary>
+   /// <param name="label">Stage label to display.</param>
+   /// <param name="rowY">Y coordinate for the label row, or -1 to use the current cursor Y.</param>
+   ///
+   void _startProgressStage(const char* label, int16_t rowY = -1);
+
    ///
    /// <summary>
    /// Clears the display immediately, if one is present. Used to clear stale content as
