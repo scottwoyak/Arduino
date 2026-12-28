@@ -104,7 +104,7 @@
   </ImportGroup>
   <ProjectExtensions>
     <VisualStudio>
-      <UserProperties arduino.upload.port="COM71" />
+      <UserProperties arduino.upload.port="COM40" />
     </VisualStudio>
   </ProjectExtensions>
 </Project>

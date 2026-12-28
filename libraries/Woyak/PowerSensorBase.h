@@ -69,6 +69,7 @@ protected:
    static constexpr float COHERENT_HYSTERESIS_OFF_FACTOR = 0.7f;
    static constexpr float TRACE_STEP_RESET_VOLTS = 0.005f;
    static constexpr float LOAD_SIGN_LOCK_WATTS = 50.0f;
+   static constexpr size_t LOAD_SIGN_STEADY_SLICES = 8;
    static constexpr float DERIVED_POLARITY_MIN_WATTS = 50.0f;
    static constexpr float DERIVED_POLARITY_MIN_RATIO = 0.06f;
    static constexpr uint8_t DERIVED_POLARITY_STEADY_PASSES = 8;
@@ -607,8 +608,10 @@ protected:
    ///
    /// <summary>
    /// Updates the runtime load polarity sign for a non-solar, non-White channel whenever its
-   /// smoothed real power reaches LOAD_SIGN_LOCK_WATTS, allowing subsequent near-zero readings
-   /// to clamp negative noise to 0 W instead of rectifying it positive via fabs().
+   /// smoothed real power has remained steady for at least LOAD_SIGN_STEADY_SLICES consecutive
+   /// slices and reaches LOAD_SIGN_LOCK_WATTS, allowing subsequent near-zero readings to clamp
+   /// negative noise to 0 W instead of rectifying it positive via fabs() without letting brief
+   /// startup/crosstalk transients flip the sign after a step reset.
    /// </summary>
    /// <param name="ch">Channel state to update.</param>
    /// <param name="avgSignedWatts">Smoothed signed real power in Watts (120V per-leg basis).</param>
@@ -619,6 +622,7 @@ protected:
 
       if (!ch->isSolar &&
           ch->splitRole != SplitPhaseRole::WHITE &&
+          ch->traceCount >= LOAD_SIGN_STEADY_SLICES &&
           (std::fabs(avgSignedWatts) * _channelVoltageMultiplier(*ch)) >= LOAD_SIGN_LOCK_WATTS)
       {
          ch->loadSign = avgSignedWatts >= 0.0f ? 1 : -1;
