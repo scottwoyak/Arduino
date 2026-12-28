@@ -511,7 +511,7 @@ private:
       size_t helpCount;
    };
 
-   /// <summary>Common/shared command sets registered via onConfigCommand() (e.g. GetConfig/SetConfig, GetTopic/SetTopic). Listed alongside the built-ins, but excluded by "Help -s" since they aren't custom to the sketch.</summary>
+   /// <summary>Common/shared command sets registered via onConfigCommand() (e.g. Get/Set, GetTopic/SetTopic). Listed alongside the built-ins, but excluded by "Help -s" since they aren't custom to the sketch.</summary>
    static inline std::vector<_ConfigCommandSet> _configCommandSets;
 
    ///
@@ -1948,7 +1948,7 @@ public:
    /// <summary>
    /// Registers a handler invoked for commands received from the DeviceServer that aren't
    /// one of the built-in commands, for commands shared across many sketches (e.g.
-   /// GetConfig/SetConfig registered by ConfigCommandHandler, or GetTopic/SetTopic
+   /// Get/Set registered by ConfigCommandHandler, or GetTopic/SetTopic
    /// registered by PublisherSketch/ViewerSketch) rather than custom to this particular
    /// sketch. The handler returns true if it recognized and handled the command, or false
    /// to let subsequent config handlers and the sketch's onCommand() handler try it. The

@@ -17,12 +17,12 @@
 // canonical structured topics <Site>/Power/<Location>/<Item>/Power (declaring site,
 // location, and group="Power" in hello, with item=<circuit>, quantity="Power", unit="W").
 //
-// DeviceServer GetConfig reports each CT preset as ct1..ct16 (or custom for a custom
-// calibration). SetConfig ct1 100SC selects a preset by name and applies it immediately.
+// DeviceServer Get reports each CT preset as ct1..ct16 (or custom for a custom
+// calibration). Set ct1 100SC selects a preset by name and applies it immediately.
 // Changing a circuit or device location removes obsolete telemetry topics and registers
 // the current names. Telemetry publishing can be paused and resumed from the main display
-// or via SetConfig telemetry=on|off. Tap the location to edit it and select an optional
-// display-only unit number (1-6 or None, also configurable via SetConfig unit=1..6|none);
+// or via Set telemetry=on|off. Tap the location to edit it and select an optional
+// display-only unit number (1-6 or None, also configurable via Set unit=1..6|none);
 // the unit does not affect telemetry. The display backlight can also be queried or set
 // remotely via the Wake and Backlight [on|dim|off|0-100] commands.
 //
@@ -753,7 +753,7 @@ float resolveCtAmpsPerVolt(float enteredAmps)
 ///
 /// <summary>
 /// Converts a stored Amps-per-Volt scale back to its nominal CT amp label (20, 30, 100)
-/// for GetConfig and shell prompts, or rounds custom calibration values to the nearest integer.
+/// for Get and shell prompts, or rounds custom calibration values to the nearest integer.
 /// </summary>
 /// <param name="ampsPerVolt">Stored Amps-per-Volt scale.</param>
 /// <returns>Display integer current rating in Amps.</returns>
@@ -1182,7 +1182,7 @@ void sendSingleChannelAmpsPrompt()
 
 ///
 /// <summary>
-/// Handles the shell answer for one of the 16 location prompts during interactive SetConfig.
+/// Handles the shell answer for one of the 16 location prompts during interactive Set.
 /// Pressing Return (empty input) keeps that CT input's current location; "-", "none", or "off" clears it.
 /// </summary>
 /// <param name="line">User-entered location line from the shell.</param>
@@ -1236,7 +1236,7 @@ void sendNextLocationPrompt()
 
 ///
 /// <summary>
-/// Handles the shell answer for one of the 16 CT amp rating prompts during interactive SetConfig.
+/// Handles the shell answer for one of the 16 CT amp rating prompts during interactive Set.
 /// Pressing Return (empty input) keeps that CT input's current amp rating.
 /// </summary>
 /// <param name="line">User-entered amp rating line from the shell.</param>
@@ -1302,7 +1302,7 @@ void sendNextAmpsPrompt()
 
 ///
 /// <summary>
-/// Starts the 16-item location and amps prompt sequence during interactive SetConfig.
+/// Starts the 16-item location and amps prompt sequence during interactive Set.
 /// </summary>
 ///
 void startInteractiveChannelPrompts()
@@ -1313,11 +1313,11 @@ void startInteractiveChannelPrompts()
 
 ///
 /// <summary>
-/// Returns extra configuration text for the GetConfig command reporting vScale, phase
+/// Returns extra configuration text for the Get command reporting vScale, phase
 /// calibration, telemetry state, display unit, and an ASCII table of the 16 CT channels
 /// (location l#, preset ct#, amp rating a#, and circuit voltage v#).
 /// </summary>
-/// <returns>Formatted configuration text for GetConfig.</returns>
+/// <returns>Formatted configuration text for Get.</returns>
 ///
 std::string getExtraConfigText()
 {
@@ -1628,7 +1628,7 @@ void saveVoltageScale(float scale)
 
 ///
 /// <summary>
-/// Handles extra SetConfig keys (applied immediately without requiring a restart):
+/// Handles extra Set keys (applied immediately without requiring a restart):
 /// - Channel number "1".."16" with no value: interactively prompts for that channel's location, amps, and voltage
 /// - Direct keys "l1".."l16" (or "location1".."location16"; use "-", "none", or "off" to clear)
 /// - Direct keys "a1".."a16" (or "amps1".."amps16")
@@ -1639,7 +1639,7 @@ void saveVoltageScale(float scale)
 /// - "telemetry=on|off" (or "resume|pause") to resume or pause telemetry publishing
 /// - "unit=1..6|none" to set or clear the display-only unit number
 /// </summary>
-/// <param name="key">Config key passed to SetConfig.</param>
+/// <param name="key">Config key passed to Set.</param>
 /// <param name="value">New value string.</param>
 /// <param name="result">Receives the confirmation or error message.</param>
 /// <returns>True if the key was recognized; false otherwise.</returns>

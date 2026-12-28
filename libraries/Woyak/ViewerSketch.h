@@ -219,7 +219,7 @@ public:
    /// <summary>
    /// Resolves this viewer's site/location (see SiteLocationResolver::resolve()), prompting
    /// (or loading the saved values from Preferences) if needed, and registers
-   /// the "GetConfig"/"SetConfig" commands with DeviceServerClient so the resolved values
+   /// the "Get"/"Set" commands with DeviceServerClient so the resolved values
    /// can be reported/changed remotely. Also reports the resolved site/location as an init
    /// status line. Call once from setup(), after beginBanner() and before beginConnect().
    /// Only applies if siteOptions was non-empty in the constructor. Only one
@@ -245,7 +245,7 @@ public:
    /// <summary>
    /// Resolves this viewer's site without prompting for a location (see
    /// SiteLocationResolver::resolveSite()), prompting (or loading the saved value from
-   /// Preferences) if needed, and registers site-only "GetConfig"/"SetConfig" commands
+   /// Preferences) if needed, and registers site-only "Get"/"Set" commands
    /// with DeviceServerClient. Also reports the resolved site as an init status line.
    /// Call once from setup(), after beginBanner() and before beginConnect(). Only applies
    /// if siteOptions was non-empty in the constructor.

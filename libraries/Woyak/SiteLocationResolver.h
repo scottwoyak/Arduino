@@ -16,7 +16,7 @@
 /// sketches (e.g. viewers) that aren't InfluxDB-enabled but still want a clear,
 /// non-generic site/location selection prompt instead of picking from a table of
 /// pre-built topic strings. Command registration, validation/persistence, and the
-/// interactive shell SetConfig prompt flow are shared via ConfigCommandHandler.
+/// interactive shell Set prompt flow are shared via ConfigCommandHandler.
 /// </summary>
 ///
 class SiteLocationResolver : public ConfigCommandHandler
@@ -27,11 +27,11 @@ private:
 
    /// <summary>Commands registered via enableConfigCommands(), listed by "Help" after the built-ins.</summary>
    static constexpr DeviceServerClient::CommandInfo CONFIG_COMMANDS[] = {
-      { "GetConfig", "Reports the current site and location", { "gc" }, {}, false, { "Config" } },
+      { "Get", "Reports the current site and location", { "g" }, {}, false, { "Config" } },
       {
-         "SetConfig",
+         "Set",
          "Persists a new site/location value (or prompts interactively from the shell if omitted); requires Restart to take effect",
-         { "sc" },
+         { "s" },
          {
             { "key", "Config key (site or location)", false },
             { "value", "New value for the key", false },
@@ -43,11 +43,11 @@ private:
 
    /// <summary>Commands registered via _enableConfigCommands() for site-only resolution (resolveSite()).</summary>
    static constexpr DeviceServerClient::CommandInfo SITE_CONFIG_COMMANDS[] = {
-      { "GetConfig", "Reports the current site", { "gc" }, {}, false, { "Config" } },
+      { "Get", "Reports the current site", { "g" }, {}, false, { "Config" } },
       {
-         "SetConfig",
+         "Set",
          "Persists a new site value (or prompts interactively from the shell if omitted); requires Restart to take effect",
-         { "sc" },
+         { "s" },
          {
             { "key", "Config key (site)", false },
             { "value", "New value for the key", false },
@@ -431,7 +431,7 @@ public:
    /// Resolves the site/location: returns the saved values unless none are saved yet or
    /// forcePrompt is true, in which case the user is prompted over Serial (offering to
    /// keep the saved values first, if any exist) and the result is saved for next time.
-   /// Also registers the "GetConfig"/"SetConfig" commands with DeviceServerClient (see
+   /// Also registers the "Get"/"Set" commands with DeviceServerClient (see
    /// _enableConfigCommands()), so sketches get remote site/location management for free;
    /// don't call this if the sketch registers its own DeviceServerClient::onCommand()
    /// handler, since only one is supported.
@@ -472,7 +472,7 @@ public:
    /// Resolves only the site (no location): returns the saved site unless none is saved
    /// yet or forcePrompt is true, in which case the user is prompted (offering to keep
    /// the saved site first, if one exists) and the result is saved for next time. Also
-   /// registers site-only "GetConfig"/"SetConfig" commands with DeviceServerClient.
+   /// registers site-only "Get"/"Set" commands with DeviceServerClient.
    /// </summary>
    /// <param name="arduino">The board wrapper, used for Preferences, touch selection, and display status.</param>
    /// <param name="forcePrompt">If true, always offers to reconfigure even if a saved site exists.</param>

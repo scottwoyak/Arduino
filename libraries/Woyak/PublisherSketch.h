@@ -100,11 +100,11 @@ private:
 
    /// <summary>Commands registered via enableConfigCommands() when influxConfig.promptForContext is set, listed by "Help" alongside the built-ins.</summary>
    static constexpr DeviceServerClient::CommandInfo CONFIG_COMMANDS[] = {
-      { "GetConfig", "Reports the current site and location", { "gc" }, {}, false, { "Config" } },
+      { "Get", "Reports the current site and location", { "g" }, {}, false, { "Config" } },
       {
-         "SetConfig",
+         "Set",
          "Persists a new site/location value (or prompts interactively from the shell if omitted); requires Restart to take effect",
-         { "sc" },
+         { "s" },
          {
             { "key", "Config key (site or location)", false },
             { "value", "New value for the key", false },
@@ -205,7 +205,7 @@ private:
 
        ///
        /// <summary>
-       /// Delegates to sketch-supplied SetConfig callbacks first, then handles "topic" when
+       /// Delegates to sketch-supplied Set callbacks first, then handles "topic" when
        /// this publisher prompts for its telemetry topic.
        /// </summary>
        /// <param name="key">Config key.</param>

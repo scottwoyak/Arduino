@@ -25,7 +25,7 @@
 /// temperature telemetry, exposes "GetReadings", "Pause", and "Resume" DeviceServer
 /// commands, and persists non-blocking sketch configuration (influx/telemetry intervals,
 /// telemetry group, humidity enable, and per-channel names in multi-channel mode) via
-/// Preferences and GetConfig/SetConfig. Shared by Temp_Monitor (headless single-sensor),
+/// Preferences and Get/Set. Shared by Temp_Monitor (headless single-sensor),
 /// Temp_Monitor_Display (display single-sensor), and Temp_Multi_Monitor (headless
 /// multi-channel).
 /// </summary>
@@ -148,7 +148,7 @@ private:
 
    ///
    /// <summary>
-   /// Builds the Preferences / SetConfig key ("ch0".."ch7") matching the multiplexor channel index.
+   /// Builds the Preferences / Set key ("ch0".."ch7") matching the multiplexor channel index.
    /// </summary>
    /// <param name="index">Zero-based multiplexor channel index.</param>
    /// <returns>Channel configuration key string.</returns>
@@ -262,7 +262,7 @@ private:
 
    ///
    /// <summary>
-   /// Formats an interval in seconds for display in GetConfig and SetConfig messages
+   /// Formats an interval in seconds for display in Get and Set messages
    /// (e.g. "60s", or "off" when 0).
    /// </summary>
    /// <param name="intervalS">Interval in seconds, or 0 for disabled.</param>
@@ -732,7 +732,7 @@ private:
    ///
    /// <summary>
    /// Appends influx, telemetry, group, humidity, and (in multi-channel mode) ch0..ch(N-1)
-   /// lines to GetConfig.
+   /// lines to Get.
    /// </summary>
    /// <returns>Formatted extra configuration text.</returns>
    ///
@@ -766,7 +766,7 @@ private:
 
    ///
    /// <summary>
-   /// Handles SetConfig keys for bucket (via MonitorSketch), influx, telemetry, group,
+   /// Handles Set keys for bucket (via MonitorSketch), influx, telemetry, group,
    /// humidity, and (in multi-channel mode) ch0..ch(N-1) channel names.
    /// </summary>
    /// <param name="key">Config key.</param>
@@ -913,7 +913,7 @@ private:
 
    ///
    /// <summary>
-   /// Continues the interactive shell SetConfig flow after the bucket prompt in
+   /// Continues the interactive shell Set flow after the bucket prompt in
    /// multi-channel mode by prompting for influx interval, telemetry interval, telemetry
    /// group, humidity, and ch0..ch(N-1). Single-sensor mode completes immediately after bucket,
    /// preserving existing behavior.
@@ -932,7 +932,7 @@ private:
 
    ///
    /// <summary>
-   /// Sends the InfluxDB upload interval prompt during interactive shell SetConfig.
+   /// Sends the InfluxDB upload interval prompt during interactive shell Set.
    /// </summary>
    ///
    void _sendInteractiveInfluxPrompt()
@@ -946,7 +946,7 @@ private:
 
    ///
    /// <summary>
-   /// Handles the answer to the interactive SetConfig Influx upload interval prompt.
+   /// Handles the answer to the interactive Set Influx upload interval prompt.
    /// </summary>
    /// <param name="line">Shell input line.</param>
    ///
@@ -969,7 +969,7 @@ private:
 
    ///
    /// <summary>
-   /// Sends the telemetry publish interval prompt during interactive shell SetConfig.
+   /// Sends the telemetry publish interval prompt during interactive shell Set.
    /// </summary>
    ///
    void _sendInteractiveTelemetryPrompt()
@@ -983,7 +983,7 @@ private:
 
    ///
    /// <summary>
-   /// Handles the answer to the interactive SetConfig telemetry publish interval prompt.
+   /// Handles the answer to the interactive Set telemetry publish interval prompt.
    /// </summary>
    /// <param name="line">Shell input line.</param>
    ///
@@ -1013,7 +1013,7 @@ private:
 
    ///
    /// <summary>
-   /// Sends the telemetry group selection prompt during interactive shell SetConfig.
+   /// Sends the telemetry group selection prompt during interactive shell Set.
    /// </summary>
    ///
    void _sendInteractiveGroupPrompt()
@@ -1036,7 +1036,7 @@ private:
 
    ///
    /// <summary>
-   /// Handles the answer to the interactive SetConfig telemetry group prompt.
+   /// Handles the answer to the interactive Set telemetry group prompt.
    /// </summary>
    /// <param name="line">Shell input line.</param>
    ///
@@ -1072,7 +1072,7 @@ private:
 
    ///
    /// <summary>
-   /// Sends the humidity enable/disable prompt during interactive shell SetConfig.
+   /// Sends the humidity enable/disable prompt during interactive shell Set.
    /// </summary>
    ///
    void _sendInteractiveHumidityPrompt()
@@ -1086,7 +1086,7 @@ private:
 
    ///
    /// <summary>
-   /// Handles the answer to the interactive SetConfig humidity prompt.
+   /// Handles the answer to the interactive Set humidity prompt.
    /// </summary>
    /// <param name="line">Shell input line.</param>
    ///
@@ -1110,7 +1110,7 @@ private:
 
    ///
    /// <summary>
-   /// Sends the channel name prompt for _interactiveChannelIndex during interactive SetConfig.
+   /// Sends the channel name prompt for _interactiveChannelIndex during interactive Set.
    /// </summary>
    ///
    void _sendInteractiveChannelPrompt()
@@ -1131,7 +1131,7 @@ private:
 
    ///
    /// <summary>
-   /// Handles the answer to the interactive SetConfig channel name prompt.
+   /// Handles the answer to the interactive Set channel name prompt.
    /// </summary>
    /// <param name="line">Shell input line.</param>
    ///
@@ -1393,7 +1393,7 @@ public:
    /// Creates a multi-channel TempMonitorSketch that probes up to channelCount sensors
    /// behind an I2C multiplexor (PCA9546A / TCA9546A / TCA9548A). All channels are
    /// optional (non-fatal if absent), and channel names, telemetry group, and humidity
-   /// uploads are loaded non-blockingly from Preferences (configurable via SetConfig).
+   /// uploads are loaded non-blockingly from Preferences (configurable via Set).
    /// </summary>
    /// <param name="sketchName">Sketch name, printed at boot and used as the OTA update identifier.</param>
    /// <param name="version">Sketch version string, printed at boot and used for OTA update checks.</param>

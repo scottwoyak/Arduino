@@ -11,9 +11,9 @@
 ///
 /// <summary>
 /// Shared base for classes that resolve a site (chosen from a fixed list) and location
-/// (free text) pair and expose them remotely via the "GetConfig"/"SetConfig"/
+/// (free text) pair and expose them remotely via the "Get"/"Set"/
 /// "ExportConfig"/"ImportConfig" DeviceServer commands, including the interactive shell
-/// "SetConfig" prompt flow (no arguments, answered line-by-line like the Serial setup
+/// "Set" prompt flow (no arguments, answered line-by-line like the Serial setup
 /// prompt). Subclasses (SiteLocationResolver, MonitorSketch) own their own resolve/
 /// prompt-on-boot sequence and persistence timing, but share the command registration,
 /// validation, persistence, and interactive prompting logic here. Subclasses may add
@@ -35,25 +35,25 @@ protected:
    String _locationName;
    Preferences* _commandPreferences = nullptr;
 
-   /// <summary>Site name chosen during an in-progress interactive SetConfig prompt (see _sendSitePrompt()), pending location entry.</summary>
+   /// <summary>Site name chosen during an in-progress interactive Set prompt (see _sendSitePrompt()), pending location entry.</summary>
    String _pendingSiteSelection;
 
-   /// <summary>Accumulated "key=value" lines for values persisted during the in-progress interactive SetConfig prompt, printed together once the flow completes (see _finishInteractiveConfig()).</summary>
+   /// <summary>Accumulated "key=value" lines for values persisted during the in-progress interactive Set prompt, printed together once the flow completes (see _finishInteractiveConfig()).</summary>
    std::string _pendingInteractiveSummary;
 
-   /// <summary>True if a boot-only setting (site, location, or bucket) changed during the in-progress interactive SetConfig flow.</summary>
+   /// <summary>True if a boot-only setting (site, location, or bucket) changed during the in-progress interactive Set flow.</summary>
    bool _interactiveRestartRequired = false;
 
    /// <summary>The single instance, used by the static _onConfigCommand() bridge function (DeviceServerClient::onCommand() only accepts a captureless function pointer).</summary>
    inline static ConfigCommandHandler* _configInstance = nullptr;
 
-   /// <summary>Optional sketch-supplied callback returning extra "key=value" lines for GetConfig.</summary>
+   /// <summary>Optional sketch-supplied callback returning extra "key=value" lines for Get.</summary>
    std::string (*_extraConfigTextCallback)() = nullptr;
 
-   /// <summary>Optional sketch-supplied callback handling extra keys in SetConfig.</summary>
+   /// <summary>Optional sketch-supplied callback handling extra keys in Set.</summary>
    bool (*_extraSetConfigCallback)(const std::string& key, const std::string& value, std::string& result) = nullptr;
 
-   /// <summary>Optional sketch-supplied callback invoked during the interactive SetConfig shell flow after site/location are collected.</summary>
+   /// <summary>Optional sketch-supplied callback invoked during the interactive Set shell flow after site/location are collected.</summary>
    void (*_extraInteractivePromptCallback)() = nullptr;
 
    /// <summary>Optional sketch-supplied callback populating extra portable key/value pairs for ExportConfig.</summary>
@@ -88,7 +88,7 @@ protected:
 
    ///
    /// <summary>
-   /// Returns additional "key=value" line(s) to append to the GetConfig response, or
+   /// Returns additional "key=value" line(s) to append to the Get response, or
    /// empty if the subclass has no extra config values. Overridden by subclasses that
    /// add config keys beyond site/location (e.g. MonitorSketch's bucket).
    /// </summary>
@@ -199,7 +199,7 @@ protected:
 
    ///
    /// <summary>
-   /// Builds the "GetConfig" response text: the current site and location, plus any
+   /// Builds the "Get" response text: the current site and location, plus any
    /// subclass-supplied extra config values (see _extraConfigText()).
    /// </summary>
    /// <returns>The formatted config text.</returns>
@@ -456,7 +456,7 @@ protected:
 
    ///
    /// <summary>
-   /// Handles the "GetConfig"/"SetConfig"/"ExportConfig"/"ImportConfig" commands
+   /// Handles the "Get"/"Set"/"ExportConfig"/"ImportConfig" commands
    /// registered via _enableConfigCommands(). Registered with
    /// DeviceServerClient::onConfigCommand() since it only accepts a captureless function pointer.
    /// </summary>
@@ -469,7 +469,7 @@ protected:
       std::string verb;
       stream >> verb;
 
-      if (strcasecmp(verb.c_str(), "GetConfig") == 0)
+      if (strcasecmp(verb.c_str(), "Get") == 0)
       {
          DeviceServerClient::respond(_configInstance->_getConfigText().c_str());
          return true;
@@ -486,7 +486,7 @@ protected:
          DeviceServerClient::respond(_configInstance->_importConfigJson(jsonText).c_str());
          return true;
       }
-      if (strcasecmp(verb.c_str(), "SetConfig") == 0)
+      if (strcasecmp(verb.c_str(), "Set") == 0)
       {
          std::string key;
          stream >> key;
@@ -502,7 +502,7 @@ protected:
             }
             else
             {
-               DeviceServerClient::respond("Error: usage SetConfig <key> <value> (issue SetConfig with no arguments from the shell to be prompted instead)");
+               DeviceServerClient::respond("Error: usage Set <key> <value> (issue Set with no arguments from the shell to be prompted instead)");
             }
             return true;
          }
@@ -521,7 +521,7 @@ protected:
 
    ///
    /// <summary>
-   /// Persists a config value via _setConfig() during the interactive SetConfig flow,
+   /// Persists a config value via _setConfig() during the interactive Set flow,
    /// accumulating a plain "key=value" line into _pendingInteractiveSummary on success
    /// (all such lines are printed together once the flow completes; see
    /// _finishInteractiveConfig()), or printing an "Error: ..." line immediately on
@@ -553,7 +553,7 @@ protected:
 
    ///
    /// <summary>
-   /// Completes the interactive SetConfig flow: prints the accumulated "key=value"
+   /// Completes the interactive Set flow: prints the accumulated "key=value"
    /// summary (see _applyInteractiveConfig()) and responds with whether a restart is
    /// required to apply changed boot-only settings.
    /// </summary>
@@ -575,7 +575,7 @@ protected:
    /// <summary>
    /// Writes the "Select a site" prompt to the shell channel and registers
    /// _onInteractiveSiteAnswer() to handle the next shell input line as the answer. Used
-   /// by the no-argument "SetConfig" shell command to mirror the Serial setup prompt.
+   /// by the no-argument "Set" shell command to mirror the Serial setup prompt.
    /// </summary>
    ///
    void _sendSitePrompt()
@@ -617,7 +617,7 @@ protected:
 
    ///
    /// <summary>
-   /// Handles the answer to the interactive SetConfig site prompt sent via
+   /// Handles the answer to the interactive Set site prompt sent via
    /// promptShellLine(): a blank answer keeps the current site (if any), otherwise
    /// validates the selection, reprompting if invalid; once a site is settled on,
    /// prompts for the location.
@@ -688,7 +688,7 @@ protected:
 
    ///
    /// <summary>
-   /// Handles the answer to the interactive SetConfig location prompt sent via
+   /// Handles the answer to the interactive Set location prompt sent via
    /// promptShellLine(): reprompts if empty, otherwise persists the selected site and
    /// entered location and responds with the result.
    /// </summary>
@@ -732,7 +732,7 @@ protected:
    /// <summary>
    /// Returns true if a subclass or sketch callback has an extra interactive prompt (e.g.
    /// MonitorSketch's bucket or a sketch's multi-channel configuration) to show after the
-   /// location step completes, during the interactive shell "SetConfig" flow.
+   /// location step completes, during the interactive shell "Set" flow.
    /// </summary>
    /// <returns>True if _sendExtraPrompt() should be called next; otherwise false.</returns>
    ///
@@ -758,7 +758,7 @@ protected:
 
    ///
    /// <summary>
-   /// Registers the "GetConfig"/"SetConfig"/"ExportConfig"/"ImportConfig" commands with
+   /// Registers the "Get"/"Set"/"ExportConfig"/"ImportConfig" commands with
    /// DeviceServerClient via onConfigCommand(), letting the DeviceServer list, remotely
    /// change, export, and import this device's persisted config. Changes to boot-only
    /// keys are saved to Preferences and require a "Restart" command to take effect.
@@ -824,7 +824,7 @@ public:
 
    ///
    /// <summary>
-   /// Appends a "key=value" line to the in-progress interactive SetConfig summary without
+   /// Appends a "key=value" line to the in-progress interactive Set summary without
    /// re-invoking _setConfig() (useful when a custom interactive prompt flow persists its
    /// own values directly).
    /// </summary>
@@ -842,7 +842,7 @@ public:
 
    ///
    /// <summary>
-   /// Completes the interactive SetConfig flow: prints the accumulated "key=value"
+   /// Completes the interactive Set flow: prints the accumulated "key=value"
    /// summary and responds with whether a restart is required to apply changes.
    /// </summary>
    ///
@@ -853,12 +853,12 @@ public:
 
    ///
    /// <summary>
-   /// Registers sketch-specific callbacks to extend "GetConfig" and "SetConfig"
+   /// Registers sketch-specific callbacks to extend "Get" and "Set"
    /// with additional configuration keys and optional interactive shell prompts.
    /// </summary>
-   /// <param name="getExtraText">Returns extra "key=value" lines for GetConfig.</param>
-   /// <param name="setExtraKey">Validates and persists an extra key for SetConfig, returning true if the key was recognized.</param>
-   /// <param name="interactivePrompt">Optional callback invoked during no-arg shell SetConfig after site/location are entered.</param>
+   /// <param name="getExtraText">Returns extra "key=value" lines for Get.</param>
+   /// <param name="setExtraKey">Validates and persists an extra key for Set, returning true if the key was recognized.</param>
+   /// <param name="interactivePrompt">Optional callback invoked during no-arg shell Set after site/location are entered.</param>
    /// <param name="skipBaseLocation">If true, skips the single "location" prompt/key in favor of the sketch's custom location keys.</param>
    ///
    void onExtraConfig(
@@ -876,7 +876,7 @@ public:
    ///
    /// <summary>
    /// Registers sketch-specific callbacks to customize "ExportConfig" and "ImportConfig"
-   /// (e.g. when GetConfig prints a formatted table instead of plain "key=value" lines,
+   /// (e.g. when Get prints a formatted table instead of plain "key=value" lines,
    /// or when ImportConfig needs to reset a channel table before applying imported keys).
    /// </summary>
    /// <param name="exportExtra">Populates extra portable key/value pairs into the exported JSON object.</param>

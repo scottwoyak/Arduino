@@ -19,7 +19,7 @@
 //   (60 s by default, or "off"), and telemetry publish interval (5 s by default, or "off")
 //   are loaded non-blockingly from Preferences (NVS) so the sketch can be deployed remotely
 //   via OTA without waiting on a Serial prompt. Change them remotely at any time using
-//   DeviceServer SetConfig commands (influx, telemetry, group, humidity, ch0..ch3) followed
+//   DeviceServer Set commands (influx, telemetry, group, humidity, ch0..ch3) followed
 //   by Restart.
 // - Samples all detected sensors every 5 s (or faster if influx/telemetry is configured
 //   below 5 s), accumulates time-averaged temperature (and, when enabled and supported by
@@ -27,8 +27,8 @@
 //   the configured interval, and publishes temperature telemetry for each detected channel.
 // - Verifies Wi-Fi connectivity each loop (handled by SketchBase::loop()) and resets
 //   the device after SketchBase::WIFI_LOST_RESET_DELAY_S seconds if it cannot reconnect.
-// - Supports push-based OTA firmware updates and DeviceServer commands (GetConfig,
-//   SetConfig, GetReadings, Pause, Resume).
+// - Supports push-based OTA firmware updates and DeviceServer commands (Get,
+//   Set, GetReadings, Pause, Resume).
 //
 // Failure handling:
 // - Missing sensors (or a missing multiplexor) are non-fatal; detected sensors continue
@@ -46,19 +46,19 @@
 // Outputs:
 // - Telemetry (created only for detected sensors):
 //   - <Site>/<Group>/<Location>/<ChName>/Temperature (F), where Group defaults to
-//     Environment and ChName defaults to Ch0..Ch3 (configurable via SetConfig).
+//     Environment and ChName defaults to Ch0..Ch3 (configurable via Set).
 // - Serial: initialization status, resolved bucket/site/location, and per-channel
 //   detected sensor types and addresses.
 //
-// Remote configuration (DeviceServer SetConfig, followed by Restart):
-// - SetConfig site <Bragg|Lake>
-// - SetConfig location <Location>
-// - SetConfig bucket <Bucket>
-// - SetConfig influx <seconds|off|default>       (default: 60s; off disables Influx completely)
-// - SetConfig telemetry <seconds|off|default>    (default: 5s; off disables Telemetry completely)
-// - SetConfig group <Environment|HVAC|AirQuality|Power|Presence|Gate|System>
-// - SetConfig humidity <on|off>
-// - SetConfig ch0 <Name>  (through ch3; use "default" to restore Ch0..Ch3)
+// Remote configuration (DeviceServer Set, followed by Restart):
+// - Set site <Bragg|Lake>
+// - Set location <Location>
+// - Set bucket <Bucket>
+// - Set influx <seconds|off|default>       (default: 60s; off disables Influx completely)
+// - Set telemetry <seconds|off|default>    (default: 5s; off disables Telemetry completely)
+// - Set group <Environment|HVAC|AirQuality|Power|Presence|Gate|System>
+// - Set humidity <on|off>
+// - Set ch0 <Name>  (through ch3; use "default" to restore Ch0..Ch3)
 // - Pause / Resume  (runtime-only pause/resume of InfluxDB and telemetry uploads)
 //
 // InfluxDB points uploaded (Measurement: Sensors, created only for detected sensors):

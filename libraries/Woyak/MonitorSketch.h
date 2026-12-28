@@ -50,11 +50,11 @@ private:
 
    /// <summary>Commands registered via enableConfigCommands(), listed by "Help" after the built-ins.</summary>
    static constexpr DeviceServerClient::CommandInfo CONFIG_COMMANDS[] = {
-      { "GetConfig", "Reports the current site, location, and (if applicable) bucket", { "gc" }, {}, false, { "Config" } },
+      { "Get", "Reports the current site, location, and (if applicable) bucket", { "g" }, {}, false, { "Config" } },
       {
-         "SetConfig",
+         "Set",
          "Persists a new site/location/bucket value (or prompts interactively from the shell if omitted); requires Restart to take effect",
-         { "sc" },
+         { "s" },
          {
             { "key", "Config key (site, location, or bucket)", false },
             { "value", "New value for the key", false },
@@ -66,10 +66,10 @@ private:
 
    ///
    /// <summary>
-   /// Handles the answer to the interactive SetConfig bucket prompt sent via
+   /// Handles the answer to the interactive Set bucket prompt sent via
    /// promptShellLine(): a blank answer keeps the current bucket, otherwise validates
    /// the selection (reprompting if invalid), then persists the chosen bucket and
-   /// invokes _afterBucketPrompt() to complete (or continue) the interactive "SetConfig" flow.
+   /// invokes _afterBucketPrompt() to complete (or continue) the interactive "Set" flow.
    /// </summary>
    /// <param name="line">The shell input line entered in response to the bucket prompt.</param>
    ///
@@ -104,7 +104,7 @@ private:
 
    ///
    /// <summary>
-   /// Registers the "GetConfig"/"SetConfig" commands with DeviceServerClient, letting the
+   /// Registers the "Get"/"Set" commands with DeviceServerClient, letting the
    /// DeviceServer list and remotely change this device's persisted site/location (and
    /// bucket, if influxConfig.promptForBucket is set). Called automatically by
    /// _resolveFixedSite() once the site/location have been resolved, so sketches get
@@ -408,7 +408,7 @@ private:
 protected:
    ///
    /// <summary>
-   /// Returns the "bucket=..." GetConfig line when influxConfig.promptForBucket is set;
+   /// Returns the "bucket=..." Get line when influxConfig.promptForBucket is set;
    /// otherwise empty. See ConfigCommandHandler::_extraConfigText().
    /// </summary>
    /// <returns>The extra config text, or empty.</returns>
@@ -474,7 +474,7 @@ protected:
    ///
    /// <summary>
    /// Returns true when influxConfig.promptForBucket is set, so the interactive shell
-   /// "SetConfig" flow (see ConfigCommandHandler::_onInteractiveLocationAnswer()) chains
+   /// "Set" flow (see ConfigCommandHandler::_onInteractiveLocationAnswer()) chains
    /// a bucket selection prompt after site/location. See ConfigCommandHandler::_hasExtraInteractivePrompt().
    /// </summary>
    /// <returns>True if a bucket prompt should follow the location prompt; otherwise false.</returns>
@@ -520,7 +520,7 @@ protected:
 
    ///
    /// <summary>
-   /// Invoked once the interactive SetConfig bucket prompt finishes. Subclasses that want
+   /// Invoked once the interactive Set bucket prompt finishes. Subclasses that want
    /// to chain additional interactive prompts (e.g. group, humidity, channel names) may
    /// override this and call _finishInteractiveConfig() when their prompts complete.
    /// </summary>
