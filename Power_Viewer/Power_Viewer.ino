@@ -3431,12 +3431,14 @@ void onTelemetryTopic(const std::string& topic, const TelemetryTopicMetadata& me
 
    bool isTotalItem = equalsIgnoreCase(metadata.item, TOTAL_ITEM);
    bool isHvac = metadata.location.empty() && equalsIgnoreCase(metadata.item, HVAC_ITEM);
+   bool isSolar = (metadata.location.empty() || equalsIgnoreCase(metadata.location, GARAGE_LOCATION))
+      && equalsIgnoreCase(metadata.item, SOLAR_ITEM);
 
    if (isYesterday)
    {
       bool isSummary = isTotalItem
          || isHvac
-         || equalsIgnoreCase(metadata.item, SOLAR_ITEM);
+         || isSolar;
       if (isSummary)
       {
          return;
@@ -3458,7 +3460,7 @@ void onTelemetryTopic(const std::string& topic, const TelemetryTopicMetadata& me
       return;
    }
 
-   if (metadata.hasTag(POWERHUB_SHOWN_TAG) && !isTotalItem && !isHvac)
+   if (metadata.hasTag(POWERHUB_SHOWN_TAG) && !isTotalItem && !isHvac && !isSolar)
    {
       auto it = dailyCircuits.find(topic);
       std::string itemName = !metadata.item.empty() ? metadata.item : topic;
@@ -3565,24 +3567,25 @@ void onTelemetrySample(const TelemetryTopicMetadata& metadata, double value, int
 
    float scaledValue = max(0.0f, static_cast<float>(isPower ? (value / WATTS_PER_KW) : value));
 
-   if (metadata.location.empty())
+   if (equalsIgnoreCase(metadata.item, SOLAR_ITEM)
+      && (metadata.location.empty() || equalsIgnoreCase(metadata.location, GARAGE_LOCATION)))
    {
-      if (equalsIgnoreCase(metadata.item, SOLAR_ITEM))
+      if (isPower)
       {
-         if (isPower)
-         {
-            latestReadings.productionKw = scaledValue;
-         }
-         else if (isDaily)
-         {
-            latestReadings.productionTodayKwh = scaledValue;
-         }
-         else
-         {
-            latestReadings.productionYesterdayKwh = scaledValue;
-         }
+         latestReadings.productionKw = scaledValue;
       }
-      else if (equalsIgnoreCase(metadata.item, TOTAL_ITEM))
+      else if (isDaily)
+      {
+         latestReadings.productionTodayKwh = scaledValue;
+      }
+      else
+      {
+         latestReadings.productionYesterdayKwh = scaledValue;
+      }
+   }
+   else if (metadata.location.empty())
+   {
+      if (equalsIgnoreCase(metadata.item, TOTAL_ITEM))
       {
          if (isPower)
          {
