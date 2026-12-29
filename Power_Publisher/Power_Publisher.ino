@@ -8,7 +8,10 @@
 // "<Prefix>Red" / "<Prefix>Black" / "<Prefix>White" panel triplets: when one hot leg and
 // White neutral are clamped, the missing hot leg's current and power are synthesized and
 // derived automatically; "*White" neutral channels are shown on the display but excluded
-// from WebSocket telemetry. Displays live line voltage (V) and per-channel real power (W),
+// from WebSocket telemetry. Same-unit "<Prefix>Red" + "<Prefix>Black" pairs (including
+// derived legs) remain visible individually on the display and in GetReadings, and are
+// combined automatically into a single "<Prefix>" telemetry topic. Displays live line
+// voltage (V) and per-channel real power (W),
 // RMS current (A), circuit voltage (120/240 V), or CT type on the touch display (tapping
 // the display cycles between W, A, V, and CT type; tapping live line voltage calibrates or
 // resets vScale; dimming to 5% brightness after 5 minutes idle, reverting all screens to
@@ -77,7 +80,7 @@
 #include "WiFiSettings.h"
 #include "PublisherSketch.h"
 
-const auto VERSION = MakeVersion("1.17");
+const auto VERSION = MakeVersion("1.18");
 constexpr auto SKETCH_NAME = "Power_Publisher";
 constexpr auto PREF_NAMESPACE = SKETCH_NAME;
 constexpr auto LEGACY_PREF_NAMESPACE = "ConsMeter";
@@ -167,14 +170,28 @@ constexpr std::array<const char*, NUM_CT_INPUTS> DEFAULT_CHANNEL_NAMES = {
    "9", "10", "11", "12", "13", "14", "15", "16",
 };
 
+///
+/// <summary>
+/// Identifies which channel group provides the primary telemetry topic.
+/// </summary>
+///
+enum class PrimaryTopicKind : uint8_t
+{
+   NONE = 0,
+   CHANNEL = 1,
+   COMBINED = 2,
+   DERIVED = 3,
+};
+
 std::array<char[MAX_LOCATION_LENGTH], NUM_CT_INPUTS> ctLocations = {};
 std::array<float, NUM_CT_INPUTS> ctAmps = {};
 std::array<uint8_t, NUM_CT_INPUTS> ctTypeIndices = {};
 std::array<bool, NUM_CT_INPUTS> ct240V = {};
 std::array<TelemetryTopicHandle, NUM_CT_INPUTS> channelTopics = {};
 std::array<TelemetryTopicHandle, PowerSensorBase::MAX_DERIVED_CHANNELS> derivedPowerTopics = {};
-bool hasPrimaryTelemetryChannel = false;
-size_t primaryTelemetryChannel = 0;
+std::array<TelemetryTopicHandle, PowerSensorBase::MAX_COMBINED_CHANNELS> combinedPowerTopics = {};
+PrimaryTopicKind primaryTelemetryKind = PrimaryTopicKind::NONE;
+size_t primaryTelemetryIndex = 0;
 bool telemetryTopicsResolved = false;
 bool telemetryEnabled = true;
 uint8_t deviceUnit = 0;
@@ -244,11 +261,78 @@ PublisherSketch sketch(PUBLISHER_CONFIG, TELEMETRY_CONFIG);
 
 ///
 /// <summary>
-/// Rebuilds the per-channel telemetry topic handles for each configured non-neutral CT
-/// (excluding "*White" neutral channels), registers any auto-synthesized split-phase
-/// derived channels (such as "&lt;Prefix&gt;Black" from "&lt;Prefix&gt;Red" +
-/// "&lt;Prefix&gt;White") with explicit structured metadata, removes obsolete topics,
-/// and updates the active TelemetryPublisher primary topic immediately if running.
+/// Returns the live power reading in Watts for whichever topic is currently selected as
+/// the primary telemetry value source.
+/// </summary>
+/// <returns>Primary topic power in Watts, or NAN when no telemetry topics are configured.</returns>
+///
+float getPrimaryTelemetryWatts()
+{
+   if (primaryTelemetryKind == PrimaryTopicKind::CHANNEL)
+   {
+      return powerSensor.watts(primaryTelemetryIndex);
+   }
+   if (primaryTelemetryKind == PrimaryTopicKind::COMBINED)
+   {
+      return powerSensor.combinedWatts(primaryTelemetryIndex);
+   }
+   if (primaryTelemetryKind == PrimaryTopicKind::DERIVED)
+   {
+      return powerSensor.derivedWatts(primaryTelemetryIndex);
+   }
+   return NAN;
+}
+
+///
+/// <summary>
+/// Returns the telemetry topic handle responsible for publishing the specified physical CT
+/// channel (its combined "&lt;Prefix&gt;" topic when paired as Red+Black, or its standalone
+/// channel topic).
+/// </summary>
+/// <param name="channel">Physical CT channel index (0 to NUM_CT_INPUTS - 1).</param>
+/// <returns>Active telemetry topic handle, or an invalid handle if unpublished.</returns>
+///
+TelemetryTopicHandle topicHandleForChannel(size_t channel)
+{
+   ASSERT(channel < NUM_CT_INPUTS);
+
+   int combinedIdx = powerSensor.combinedIndexForChannel(channel);
+   if (combinedIdx >= 0)
+   {
+      return combinedPowerTopics[static_cast<size_t>(combinedIdx)];
+   }
+   return channelTopics[channel];
+}
+
+///
+/// <summary>
+/// Returns the telemetry topic handle responsible for publishing the specified virtual
+/// derived channel (its combined "&lt;Prefix&gt;" topic when paired with its sibling hot leg,
+/// or its standalone derived topic).
+/// </summary>
+/// <param name="derivedIndex">Virtual derived channel index.</param>
+/// <returns>Active telemetry topic handle, or an invalid handle if unpublished.</returns>
+///
+TelemetryTopicHandle topicHandleForDerivedChannel(size_t derivedIndex)
+{
+   ASSERT(derivedIndex < PowerSensorBase::MAX_DERIVED_CHANNELS);
+
+   int combinedIdx = powerSensor.combinedIndexForDerived(derivedIndex);
+   if (combinedIdx >= 0)
+   {
+      return combinedPowerTopics[static_cast<size_t>(combinedIdx)];
+   }
+   return derivedPowerTopics[derivedIndex];
+}
+
+///
+/// <summary>
+/// Rebuilds the telemetry topic handles for each standalone configured non-neutral CT
+/// (excluding "*White" neutral channels and legs belonging to a same-unit Red+Black pair),
+/// registers a single combined "&lt;Prefix&gt;" topic for each same-unit "&lt;Prefix&gt;Red"
+/// + "&lt;Prefix&gt;Black" pair (including derived legs), registers any unpaired virtual
+/// derived channels, removes obsolete topics, and updates the active TelemetryPublisher
+/// primary topic immediately if running.
 /// </summary>
 ///
 void refreshTelemetryTopics()
@@ -262,15 +346,19 @@ void refreshTelemetryTopics()
    std::vector<TelemetryTopicHandle> newHandles;
    std::string deviceLocation = sketch.location().c_str();
 
-   bool foundPrimary = false;
+   primaryTelemetryKind = PrimaryTopicKind::NONE;
+   primaryTelemetryIndex = 0;
+
    for (size_t i = 0; i < NUM_CT_INPUTS; i++)
    {
-      if (ctLocations[i][0] != '\0' && !powerSensor.isWhiteChannel(i))
+      if (ctLocations[i][0] != '\0' &&
+          !powerSensor.isWhiteChannel(i) &&
+          !powerSensor.isCombinedChannel(i))
       {
-         if (!foundPrimary)
+         if (primaryTelemetryKind == PrimaryTopicKind::NONE)
          {
-            primaryTelemetryChannel = i;
-            foundPrimary = true;
+            primaryTelemetryKind = PrimaryTopicKind::CHANNEL;
+            primaryTelemetryIndex = i;
          }
 
          if (telemetryEnabled && telemetryTopicsResolved)
@@ -296,11 +384,53 @@ void refreshTelemetryTopics()
       }
    }
 
+   size_t numCombined = powerSensor.combinedChannelCount();
+   for (size_t c = 0; c < PowerSensorBase::MAX_COMBINED_CHANNELS; c++)
+   {
+      if (c < numCombined && powerSensor.combinedChannelName(c)[0] != '\0')
+      {
+         if (primaryTelemetryKind == PrimaryTopicKind::NONE)
+         {
+            primaryTelemetryKind = PrimaryTopicKind::COMBINED;
+            primaryTelemetryIndex = c;
+         }
+
+         if (telemetryEnabled && telemetryTopicsResolved)
+         {
+            combinedPowerTopics[c] = sketch.createTopic(TelemetryTopicMetadata{
+               .location = deviceLocation,
+               .item = powerSensor.combinedChannelName(c),
+               .quantity = TelemetryQuantities::POWER,
+               .unit = TelemetryUnits::WATTS,
+               .description = "Electrical power for this circuit",
+               .decimals = POWER_DECIMALS,
+            });
+            newHandles.push_back(combinedPowerTopics[c]);
+         }
+         else
+         {
+            combinedPowerTopics[c] = {};
+         }
+      }
+      else
+      {
+         combinedPowerTopics[c] = {};
+      }
+   }
+
    size_t numDerived = powerSensor.derivedChannelCount();
    for (size_t d = 0; d < PowerSensorBase::MAX_DERIVED_CHANNELS; d++)
    {
-      if (d < numDerived && powerSensor.derivedChannelName(d)[0] != '\0')
+      if (d < numDerived &&
+          !powerSensor.isDerivedCombined(d) &&
+          powerSensor.derivedChannelName(d)[0] != '\0')
       {
+         if (primaryTelemetryKind == PrimaryTopicKind::NONE)
+         {
+            primaryTelemetryKind = PrimaryTopicKind::DERIVED;
+            primaryTelemetryIndex = d;
+         }
+
          if (telemetryEnabled && telemetryTopicsResolved)
          {
             derivedPowerTopics[d] = sketch.createTopic(TelemetryTopicMetadata{
@@ -324,12 +454,6 @@ void refreshTelemetryTopics()
       }
    }
 
-   hasPrimaryTelemetryChannel = foundPrimary;
-   if (!foundPrimary)
-   {
-      primaryTelemetryChannel = 0;
-   }
-
    if (telemetryEnabled)
    {
       if (sketch.client() != nullptr)
@@ -347,14 +471,21 @@ void refreshTelemetryTopics()
          }
       }
 
-      if (hasPrimaryTelemetryChannel && channelTopics[primaryTelemetryChannel].isValid())
+      TelemetryTopicHandle primaryHandle = {};
+      if (primaryTelemetryKind == PrimaryTopicKind::CHANNEL)
       {
-         sketch.setPrimaryTopic(channelTopics[primaryTelemetryChannel]);
+         primaryHandle = channelTopics[primaryTelemetryIndex];
       }
-      else
+      else if (primaryTelemetryKind == PrimaryTopicKind::COMBINED)
       {
-         sketch.setPrimaryTopic({});
+         primaryHandle = combinedPowerTopics[primaryTelemetryIndex];
       }
+      else if (primaryTelemetryKind == PrimaryTopicKind::DERIVED)
+      {
+         primaryHandle = derivedPowerTopics[primaryTelemetryIndex];
+      }
+
+      sketch.setPrimaryTopic(primaryHandle);
    }
 }
 
@@ -3242,7 +3373,7 @@ void updateDisplay()
          powerSensor.watts(i),
          ct240V[i] ? CIRCUIT_VOLTAGE_240V : CIRCUIT_VOLTAGE_120V,
          ctTypeNameForChannel(i),
-         isChannelTopicError(channelTopics[i]));
+         isChannelTopicError(topicHandleForChannel(i)));
    }
 
    size_t numDerived = powerSensor.derivedChannelCount();
@@ -3257,7 +3388,7 @@ void updateDisplay()
          powerSensor.derivedWatts(d),
          CIRCUIT_VOLTAGE_120V,
          "derived",
-         isChannelTopicError(derivedPowerTopics[d]));
+         isChannelTopicError(topicHandleForDerivedChannel(d)));
    }
 
    sketch.arduino.endWrite();
@@ -3814,7 +3945,7 @@ void setup()
    loadChannelConfig();
 
    sketch.addSensor("PowerSensor", []() { return powerSensor.begin(); });
-   sketch.setValueSource([]() { return hasPrimaryTelemetryChannel ? powerSensor.watts(primaryTelemetryChannel) : NAN; });
+   sketch.setValueSource(getPrimaryTelemetryWatts);
    sketch.onSiteResolved([]()
    {
       telemetryTopicsResolved = true;
@@ -3855,16 +3986,28 @@ void loop()
       {
          for (size_t i = 0; i < NUM_CT_INPUTS; i++)
          {
-            if ((!hasPrimaryTelemetryChannel || i != primaryTelemetryChannel) && channelTopics[i].isValid())
+            bool isPrimary = primaryTelemetryKind == PrimaryTopicKind::CHANNEL && i == primaryTelemetryIndex;
+            if (!isPrimary && channelTopics[i].isValid())
             {
                sketch.submit(channelTopics[i], powerSensor.watts(i));
+            }
+         }
+
+         size_t numCombined = powerSensor.combinedChannelCount();
+         for (size_t c = 0; c < numCombined; c++)
+         {
+            bool isPrimary = primaryTelemetryKind == PrimaryTopicKind::COMBINED && c == primaryTelemetryIndex;
+            if (!isPrimary && combinedPowerTopics[c].isValid())
+            {
+               sketch.submit(combinedPowerTopics[c], powerSensor.combinedWatts(c));
             }
          }
 
          size_t numDerived = powerSensor.derivedChannelCount();
          for (size_t d = 0; d < numDerived; d++)
          {
-            if (derivedPowerTopics[d].isValid())
+            bool isPrimary = primaryTelemetryKind == PrimaryTopicKind::DERIVED && d == primaryTelemetryIndex;
+            if (!isPrimary && derivedPowerTopics[d].isValid())
             {
                sketch.submit(derivedPowerTopics[d], powerSensor.derivedWatts(d));
             }

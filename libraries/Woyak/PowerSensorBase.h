@@ -37,6 +37,13 @@ public:
    /// </summary>
    ///
    static constexpr size_t MAX_DERIVED_CHANNELS = MAX_CHANNELS / 2;
+
+   ///
+   /// <summary>
+   /// Maximum number of combined split-phase circuits formed from "&lt;Prefix&gt;Red" + "&lt;Prefix&gt;Black" pairs.
+   /// </summary>
+   ///
+   static constexpr size_t MAX_COMBINED_CHANNELS = MAX_CHANNELS / 2;
    static constexpr size_t MAX_DERIVED_NAME_LENGTH = 48;
 
    static constexpr float CORE_15A = CTPowerSensor::CORE_15A;
@@ -133,6 +140,32 @@ protected:
       }
 
       return true;
+   }
+
+   ///
+   /// <summary>
+   /// Checks whether two null-terminated ASCII strings are equal ignoring case.
+   /// </summary>
+   /// <param name="a">First string.</param>
+   /// <param name="b">Second string.</param>
+   /// <returns>True if both strings match case-insensitively.</returns>
+   ///
+   static bool _equalsIgnoreCase(const char* a, const char* b)
+   {
+      ASSERT(a != nullptr);
+      ASSERT(b != nullptr);
+
+      size_t i = 0;
+      while (a[i] != '\0' && b[i] != '\0')
+      {
+         if (_toLowerAscii(a[i]) != _toLowerAscii(b[i]))
+         {
+            return false;
+         }
+         i++;
+      }
+
+      return a[i] == '\0' && b[i] == '\0';
    }
 
    ///
@@ -485,12 +518,221 @@ protected:
       _numDerivedChannels = 0;
       _derivedChannels = nextDerived;
       _numDerivedChannels = nextCount;
+
+      _rebuildCombinedChannels();
+   }
+
+   struct CombinedChannelState
+   {
+      char name[MAX_DERIVED_NAME_LENGTH] = {};
+      size_t redChannel = 0;
+      size_t blackChannel = 0;
+      int8_t derivedIndex = -1;
+      bool derivedIsRed = false;
+   };
+
+   ///
+   /// <summary>
+   /// Extracts the combined circuit name prefix from a "&lt;Prefix&gt;Red" or "&lt;Prefix&gt;Black"
+   /// channel name (trimming any trailing '_', '-', or space separator before the color suffix).
+   /// </summary>
+   /// <param name="ch">Hot-leg channel state.</param>
+   /// <param name="outName">Destination buffer for the combined name.</param>
+   /// <param name="outSize">Destination buffer capacity in bytes.</param>
+   /// <returns>True if a non-empty combined name was produced.</returns>
+   ///
+   static bool _buildCombinedChannelName(const ChannelState* ch, char* outName, size_t outSize)
+   {
+      ASSERT(ch != nullptr);
+      ASSERT(outName != nullptr);
+      ASSERT(outSize > 0);
+
+      outName[0] = '\0';
+      if (ch->name == nullptr || ch->prefixLen == 0)
+      {
+         return false;
+      }
+
+      size_t copyLen = ch->prefixLen;
+      while (copyLen > 0)
+      {
+         char tail = ch->name[copyLen - 1];
+         if (tail == '_' || tail == '-' || tail == ' ')
+         {
+            copyLen--;
+         }
+         else
+         {
+            break;
+         }
+      }
+
+      if (copyLen == 0)
+      {
+         return false;
+      }
+
+      if (copyLen >= outSize)
+      {
+         copyLen = outSize - 1;
+      }
+
+      std::memcpy(outName, ch->name, copyLen);
+      outName[copyLen] = '\0';
+      return true;
+   }
+
+   ///
+   /// <summary>
+   /// Checks whether a candidate combined circuit name collides with any active physical
+   /// channel name or an already-registered combined circuit name.
+   /// </summary>
+   /// <param name="candidateName">Candidate combined circuit name.</param>
+   /// <param name="existing">Partially built combined channel array.</param>
+   /// <param name="existingCount">Number of valid entries in existing.</param>
+   /// <returns>True if candidateName is already in use.</returns>
+   ///
+   bool _combinedNameCollides(
+      const char* candidateName,
+      const std::array<CombinedChannelState, MAX_COMBINED_CHANNELS>& existing,
+      size_t existingCount) const
+   {
+      ASSERT(candidateName != nullptr);
+
+      for (size_t i = 0; i < _numChannels; i++)
+      {
+         if (_channels[i].name != nullptr && _equalsIgnoreCase(_channels[i].name, candidateName))
+         {
+            return true;
+         }
+      }
+
+      for (size_t c = 0; c < existingCount; c++)
+      {
+         if (_equalsIgnoreCase(existing[c].name, candidateName))
+         {
+            return true;
+         }
+      }
+
+      return false;
+   }
+
+   ///
+   /// <summary>
+   /// Rebuilds the list of combined split-phase circuits whenever channel names, channel count,
+   /// or derived channels change. Pairs each same-prefix "&lt;Prefix&gt;Red" and "&lt;Prefix&gt;Black"
+   /// channel on this device (including pairs where the opposite hot leg is auto-derived from
+   /// "&lt;Prefix&gt;White") into a single combined "&lt;Prefix&gt;" circuit.
+   /// </summary>
+   ///
+   void _rebuildCombinedChannels()
+   {
+      std::array<CombinedChannelState, MAX_COMBINED_CHANNELS> nextCombined = {};
+      std::array<bool, MAX_CHANNELS> usedChannel = {};
+      size_t nextCount = 0;
+
+      for (size_t i = 0; i < _numChannels && nextCount < MAX_COMBINED_CHANNELS; i++)
+      {
+         if (usedChannel[i])
+         {
+            continue;
+         }
+
+         const ChannelState& ch = _channels[i];
+         if ((ch.splitRole != SplitPhaseRole::RED && ch.splitRole != SplitPhaseRole::BLACK) ||
+             ch.prefixLen == 0)
+         {
+            continue;
+         }
+
+         SplitPhaseRole oppositeRole = ch.splitRole == SplitPhaseRole::RED
+            ? SplitPhaseRole::BLACK
+            : SplitPhaseRole::RED;
+
+         int partnerIdx = -1;
+         for (size_t j = i + 1; j < _numChannels; j++)
+         {
+            if (usedChannel[j])
+            {
+               continue;
+            }
+            if (_channels[j].splitRole == oppositeRole && _sameSplitPhasePrefix(&ch, &_channels[j]))
+            {
+               partnerIdx = static_cast<int>(j);
+               break;
+            }
+         }
+
+         if (partnerIdx >= 0)
+         {
+            char combinedName[MAX_DERIVED_NAME_LENGTH] = {};
+            if (_buildCombinedChannelName(&ch, combinedName, sizeof(combinedName)) &&
+                !_combinedNameCollides(combinedName, nextCombined, nextCount))
+            {
+               CombinedChannelState& dst = nextCombined[nextCount];
+               std::memcpy(dst.name, combinedName, sizeof(dst.name));
+               if (ch.splitRole == SplitPhaseRole::RED)
+               {
+                  dst.redChannel = i;
+                  dst.blackChannel = static_cast<size_t>(partnerIdx);
+               }
+               else
+               {
+                  dst.redChannel = static_cast<size_t>(partnerIdx);
+                  dst.blackChannel = i;
+               }
+               dst.derivedIndex = -1;
+               dst.derivedIsRed = false;
+               usedChannel[i] = true;
+               usedChannel[static_cast<size_t>(partnerIdx)] = true;
+               nextCount++;
+            }
+            continue;
+         }
+
+         for (size_t d = 0; d < _numDerivedChannels; d++)
+         {
+            if (_derivedChannels[d].hotChannel == i)
+            {
+               char combinedName[MAX_DERIVED_NAME_LENGTH] = {};
+               if (_buildCombinedChannelName(&ch, combinedName, sizeof(combinedName)) &&
+                   !_combinedNameCollides(combinedName, nextCombined, nextCount))
+               {
+                  CombinedChannelState& dst = nextCombined[nextCount];
+                  std::memcpy(dst.name, combinedName, sizeof(dst.name));
+                  if (ch.splitRole == SplitPhaseRole::RED)
+                  {
+                     dst.redChannel = i;
+                     dst.blackChannel = 0;
+                     dst.derivedIsRed = false;
+                  }
+                  else
+                  {
+                     dst.redChannel = 0;
+                     dst.blackChannel = i;
+                     dst.derivedIsRed = true;
+                  }
+                  dst.derivedIndex = static_cast<int8_t>(d);
+                  usedChannel[i] = true;
+                  nextCount++;
+               }
+               break;
+            }
+         }
+      }
+
+      _numCombinedChannels = 0;
+      _combinedChannels = nextCombined;
+      _numCombinedChannels = nextCount;
    }
 
    size_t _numChannels = MAX_CHANNELS;
    std::array<ChannelState, MAX_CHANNELS> _channels = {};
    size_t _numDerivedChannels = 0;
    std::array<DerivedChannelState, MAX_DERIVED_CHANNELS> _derivedChannels = {};
+   size_t _numCombinedChannels = 0;
+   std::array<CombinedChannelState, MAX_COMBINED_CHANNELS> _combinedChannels = {};
    float _lineVoltageV = DEFAULT_LINE_VOLTAGE_V;
    float _noiseFloorAmps = DEFAULT_NOISE_FLOOR_AMPS;
    float _coherentNoiseFloorVolts = DEFAULT_COHERENT_NOISE_FLOOR_VOLTS;
@@ -1769,6 +2011,234 @@ public:
 
    ///
    /// <summary>
+   /// Gets the number of combined split-phase circuits formed from same-prefix
+   /// "&lt;Prefix&gt;Red" + "&lt;Prefix&gt;Black" pairs on this device (including pairs with
+   /// a virtual derived leg).
+   /// </summary>
+   /// <returns>Number of combined split-phase circuits.</returns>
+   ///
+   size_t combinedChannelCount() const
+   {
+      return _numCombinedChannels;
+   }
+
+   ///
+   /// <summary>
+   /// Gets the combined circuit name (e.g. "Panel2" from "Panel2Red" + "Panel2Black").
+   /// </summary>
+   /// <param name="index">Combined channel index (0 to combinedChannelCount() - 1).</param>
+   /// <returns>Combined circuit name string.</returns>
+   ///
+   const char* combinedChannelName(size_t index) const
+   {
+      ASSERT(index < MAX_COMBINED_CHANNELS);
+
+      return _combinedChannels[index].name;
+   }
+
+   ///
+   /// <summary>
+   /// Returns true if at least one leg of the specified combined split-phase circuit has
+   /// an active reading.
+   /// </summary>
+   /// <param name="index">Combined channel index.</param>
+   /// <returns>True if the combined circuit has live readings.</returns>
+   ///
+   bool isCombinedConnected(size_t index) const
+   {
+      ASSERT(index < MAX_COMBINED_CHANNELS);
+
+      if (index >= _numCombinedChannels)
+      {
+         return false;
+      }
+
+      const CombinedChannelState& c = _combinedChannels[index];
+      if (c.derivedIndex < 0)
+      {
+         return isConnected(c.redChannel) || isConnected(c.blackChannel);
+      }
+
+      size_t phys = c.derivedIsRed ? c.blackChannel : c.redChannel;
+      return isConnected(phys) || isDerivedConnected(static_cast<size_t>(c.derivedIndex));
+   }
+
+   ///
+   /// <summary>
+   /// Gets the combined RMS current (sum of both hot legs) for a combined split-phase circuit.
+   /// </summary>
+   /// <param name="index">Combined channel index.</param>
+   /// <returns>Combined current in Amps.</returns>
+   ///
+   float combinedAmps(size_t index) const
+   {
+      ASSERT(index < MAX_COMBINED_CHANNELS);
+
+      if (index >= _numCombinedChannels)
+      {
+         return 0.0f;
+      }
+
+      const CombinedChannelState& c = _combinedChannels[index];
+      if (c.derivedIndex < 0)
+      {
+         return amps(c.redChannel) + amps(c.blackChannel);
+      }
+
+      size_t phys = c.derivedIsRed ? c.blackChannel : c.redChannel;
+      return amps(phys) + derivedAmps(static_cast<size_t>(c.derivedIndex));
+   }
+
+   ///
+   /// <summary>
+   /// Gets the combined apparent power (sum of both hot legs) for a combined split-phase circuit.
+   /// </summary>
+   /// <param name="index">Combined channel index.</param>
+   /// <returns>Combined apparent power in VA.</returns>
+   ///
+   float combinedApparentPower(size_t index) const
+   {
+      ASSERT(index < MAX_COMBINED_CHANNELS);
+
+      if (index >= _numCombinedChannels)
+      {
+         return 0.0f;
+      }
+
+      const CombinedChannelState& c = _combinedChannels[index];
+      if (c.derivedIndex < 0)
+      {
+         return apparentPower(c.redChannel) + apparentPower(c.blackChannel);
+      }
+
+      size_t phys = c.derivedIsRed ? c.blackChannel : c.redChannel;
+      return apparentPower(phys) + derivedApparentPower(static_cast<size_t>(c.derivedIndex));
+   }
+
+   ///
+   /// <summary>
+   /// Gets the combined real power (sum of both hot legs) for a combined split-phase circuit.
+   /// </summary>
+   /// <param name="index">Combined channel index.</param>
+   /// <returns>Combined real power in Watts.</returns>
+   ///
+   float combinedRealPower(size_t index) const
+   {
+      ASSERT(index < MAX_COMBINED_CHANNELS);
+
+      if (index >= _numCombinedChannels)
+      {
+         return 0.0f;
+      }
+
+      const CombinedChannelState& c = _combinedChannels[index];
+      if (c.derivedIndex < 0)
+      {
+         return realPower(c.redChannel) + realPower(c.blackChannel);
+      }
+
+      size_t phys = c.derivedIsRed ? c.blackChannel : c.redChannel;
+      return realPower(phys) + derivedRealPower(static_cast<size_t>(c.derivedIndex));
+   }
+
+   ///
+   /// <summary>
+   /// Gets the combined power in Watts (sum of both hot legs) for a combined split-phase circuit.
+   /// </summary>
+   /// <param name="index">Combined channel index.</param>
+   /// <returns>Combined power in Watts.</returns>
+   ///
+   float combinedWatts(size_t index) const
+   {
+      return hasVoltageSensor() ? combinedRealPower(index) : combinedApparentPower(index);
+   }
+
+   ///
+   /// <summary>
+   /// Returns the combined circuit index that owns the specified physical CT channel,
+   /// or -1 if the channel is not part of a combined Red+Black pair.
+   /// </summary>
+   /// <param name="channel">Physical channel index.</param>
+   /// <returns>Combined channel index (0 to combinedChannelCount() - 1), or -1 if unpaired.</returns>
+   ///
+   int combinedIndexForChannel(size_t channel) const
+   {
+      ASSERT(channel < MAX_CHANNELS);
+
+      for (size_t c = 0; c < _numCombinedChannels; c++)
+      {
+         const CombinedChannelState& combined = _combinedChannels[c];
+         if (combined.derivedIndex < 0)
+         {
+            if (combined.redChannel == channel || combined.blackChannel == channel)
+            {
+               return static_cast<int>(c);
+            }
+         }
+         else
+         {
+            size_t phys = combined.derivedIsRed ? combined.blackChannel : combined.redChannel;
+            if (phys == channel)
+            {
+               return static_cast<int>(c);
+            }
+         }
+      }
+
+      return -1;
+   }
+
+   ///
+   /// <summary>
+   /// Returns the combined circuit index that owns the specified virtual derived channel,
+   /// or -1 if the derived channel is not part of a combined pair.
+   /// </summary>
+   /// <param name="derivedIndex">Virtual derived channel index.</param>
+   /// <returns>Combined channel index (0 to combinedChannelCount() - 1), or -1 if unpaired.</returns>
+   ///
+   int combinedIndexForDerived(size_t derivedIndex) const
+   {
+      ASSERT(derivedIndex < MAX_DERIVED_CHANNELS);
+
+      for (size_t c = 0; c < _numCombinedChannels; c++)
+      {
+         if (_combinedChannels[c].derivedIndex == static_cast<int8_t>(derivedIndex))
+         {
+            return static_cast<int>(c);
+         }
+      }
+
+      return -1;
+   }
+
+   ///
+   /// <summary>
+   /// Returns true if the specified physical CT channel is combined into a "&lt;Prefix&gt;"
+   /// split-phase pair with its opposite hot leg on this device.
+   /// </summary>
+   /// <param name="channel">Physical channel index (default 0).</param>
+   /// <returns>True if the channel belongs to a combined split-phase pair.</returns>
+   ///
+   bool isCombinedChannel(size_t channel = 0) const
+   {
+      return combinedIndexForChannel(channel) >= 0;
+   }
+
+   ///
+   /// <summary>
+   /// Returns true if the specified virtual derived channel is combined into a "&lt;Prefix&gt;"
+   /// split-phase pair with its sibling physical hot leg on this device.
+   /// </summary>
+   /// <param name="derivedIndex">Virtual derived channel index.</param>
+   /// <returns>True if the derived channel belongs to a combined split-phase pair.</returns>
+   ///
+   bool isDerivedCombined(size_t derivedIndex) const
+   {
+      return combinedIndexForDerived(derivedIndex) >= 0;
+   }
+
+   ///
+   /// <summary>
    /// Gets the total smoothed RMS current across all enabled non-neutral channels (including
    /// auto-synthesized virtual split-phase channels).
    /// </summary>
@@ -1937,6 +2407,10 @@ public:
       {
          text << "derivedChannels=" << _numDerivedChannels << "\n";
       }
+      if (_numCombinedChannels > 0)
+      {
+         text << "combinedChannels=" << _numCombinedChannels << "\n";
+      }
       text << "sampleRate=" << sampleRate() << "/s\n";
 
       if (hasVoltageSensor())
@@ -2027,7 +2501,7 @@ public:
             text << ch.traceAmps[(startIdx + i) % windowSlices];
          }
 
-         if (chIdx + 1 < _numChannels || _numDerivedChannels > 0)
+         if (chIdx + 1 < _numChannels || _numDerivedChannels > 0 || _numCombinedChannels > 0)
          {
             text << "\n";
          }
@@ -2054,7 +2528,36 @@ public:
             text.precision(1);
          }
          text << prefix << "current=" << derivedAmps(d) << " A";
-         if (d + 1 < _numDerivedChannels)
+         if (d + 1 < _numDerivedChannels || _numCombinedChannels > 0)
+         {
+            text << "\n";
+         }
+      }
+
+      for (size_t c = 0; c < _numCombinedChannels; c++)
+      {
+         const CombinedChannelState& combined = _combinedChannels[c];
+         std::string prefix = std::string("combined") + std::to_string(c + 1) + "(" + combined.name + ").";
+         text.precision(1);
+         text << prefix << "connected=" << (isCombinedConnected(c) ? "true" : "false");
+         if (combined.derivedIndex < 0)
+         {
+            text << " (combined from ch" << (combined.redChannel + 1)
+                 << "+ch" << (combined.blackChannel + 1) << ")\n";
+         }
+         else
+         {
+            size_t phys = combined.derivedIsRed ? combined.blackChannel : combined.redChannel;
+            text << " (combined from ch" << (phys + 1)
+                 << "+derived" << (combined.derivedIndex + 1) << ")\n";
+         }
+         if (hasVoltageSensor())
+         {
+            text << prefix << "power=" << combinedRealPower(c) << " W\n";
+         }
+         text << prefix << "apparentPower=" << combinedApparentPower(c) << " VA\n";
+         text << prefix << "current=" << combinedAmps(c) << " A";
+         if (c + 1 < _numCombinedChannels)
          {
             text << "\n";
          }
