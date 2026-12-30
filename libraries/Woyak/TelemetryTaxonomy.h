@@ -44,6 +44,9 @@ namespace TelemetryQuantities
    inline constexpr const char* PRESSURE = "Pressure";
    inline constexpr const char* DEW_POINT = "DewPoint";
    inline constexpr const char* FLOW_RATE = "FlowRate";
+   inline constexpr const char* STATE = "State";
+   inline constexpr const char* MODE = "Mode";
+   inline constexpr const char* DAILY_RUNTIME = "DailyRuntime";
 
    // AirQuality
    inline constexpr const char* CO2 = "CO2";

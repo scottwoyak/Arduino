@@ -164,16 +164,22 @@ private:
       }
    };
 
+   static constexpr int16_t ROW_DIVIDER_HEIGHT = 4;
+
    struct RowState
    {
       String label;
+      String drawnLabel;
       Color labelColor;
       Color drawnLabelColor;
       const char* section = nullptr;
+      bool hasDivider = false;
+      Color dividerColor = Color::TABLE_HEADER;
+      int16_t drawnY = INT16_MIN;
       std::vector<Cell> cells;
 
       RowState(const char* lbl, Color lc)
-         : label(lbl), labelColor(lc), drawnLabelColor(lc)
+         : label(lbl), drawnLabel(""), labelColor(lc), drawnLabelColor(lc)
       {
       }
    };
@@ -183,6 +189,8 @@ private:
    int16_t _x;
    int16_t _y;
    int16_t _labelWidth;
+   int16_t _minLabelWidth = 0;
+   int16_t _labelPixelWidth = 0;
    Alignment _labelAlignment;
    bool _labelsDrawn = false;
    uint8_t _textSize;
@@ -194,9 +202,19 @@ private:
    // width the first time it's needed.
    int16_t _columnSpacing = -1;
 
-     std::span<const Column> _columns;
-     Color _headerColor;
-     bool _headerDrawn = false;
+   // Optional target total table width in pixels (0 = natural content width). When
+   // wider than the natural content width, the extra pixels are distributed evenly
+   // across the column gaps so the table fills the target width.
+   int16_t _targetWidth = 0;
+
+   std::span<const Column> _columns;
+   Color _headerColor;
+   bool _headerDrawn = false;
+   int8_t _sortColumn = -1;
+   bool _sortAscending = true;
+   Color _sortHeaderColor = Color::ORANGE;
+   int16_t _lastDrawnBottomY = 0;
+   std::vector<int16_t> _lastDividerYs;
 
     ///
     /// <summary>
@@ -257,6 +275,7 @@ private:
       }
    }
 
+   LGFX_Sprite _labelSprite;
    std::vector<LGFX_Sprite> _sprites;
    std::vector<int16_t> _columnCharWidths;
    std::vector<int16_t> _columnX;
@@ -315,16 +334,27 @@ private:
             }
             y += rowHeight;
          }
+         if (_rows[i].hasDivider)
+         {
+            y += ROW_DIVIDER_HEIGHT;
+         }
          y += rowHeight;
       }
 
-      if (_showSections && index < _rows.size() && _rows[index].section != nullptr)
+      if (index < _rows.size())
       {
-         if (index > 0)
+         if (_showSections && _rows[index].section != nullptr)
          {
-            y += halfRow;
+            if (index > 0)
+            {
+               y += halfRow;
+            }
+            y += rowHeight;
          }
-         y += rowHeight;
+         if (_rows[index].hasDivider)
+         {
+            y += ROW_DIVIDER_HEIGHT;
+         }
       }
       return y;
    }
@@ -379,9 +409,13 @@ private:
          return;
       }
 
-      if (_columnSpacing < 0)
+      int16_t baseSpacing = (_columnSpacing >= 0)
+         ? _columnSpacing
+         : (int16_t)(_display->charW(_textSize) * 1.5f);
+
+      if (_labelWidth < _minLabelWidth)
       {
-         _columnSpacing = (int16_t)(_display->charW(_textSize) * 1.5f);
+         _labelWidth = _minLabelWidth;
       }
 
       if (_hasColumns() && _columns[0].title != nullptr)
@@ -403,7 +437,10 @@ private:
       _sprites.clear();
       _sprites.reserve(columnCount);
 
-      int16_t currentX = _x + (int16_t)(_labelWidth * _display->charW(_textSize)) + _columnSpacing;
+      int16_t spriteHeight = (int16_t)display->fontHeight();
+      uint8_t size = constrain(_textSize, (uint8_t)1, (uint8_t)7);
+
+      int16_t totalValueWidth = 0;
       for (size_t i = 0; i < columnCount; i++)
       {
          int16_t charWidth = _columnCharWidth(i);
@@ -412,18 +449,78 @@ private:
          std::string widthSample((size_t)charWidth, '0');
          int16_t pixelWidth = (int16_t)display->textWidth(widthSample.c_str());
          _columnPixelWidths[i] = pixelWidth;
-         _columnX[i] = currentX;
-         currentX += pixelWidth + _columnSpacing;
+         totalValueWidth += pixelWidth;
 
          _sprites.emplace_back(display);
-         int16_t spriteHeight = (int16_t)display->fontHeight();
-         uint8_t size = constrain(_textSize, (uint8_t)1, (uint8_t)7);
          _display->createSprite(_sprites[i], pixelWidth, spriteHeight, size);
+      }
+
+      _labelPixelWidth = (int16_t)(_labelWidth * _display->charW(_textSize));
+      if (_labelPixelWidth > 0)
+      {
+         _display->createSprite(_labelSprite, _labelPixelWidth, spriteHeight, size);
+      }
+
+      int16_t naturalWidth = _labelPixelWidth + totalValueWidth + (int16_t)columnCount * baseSpacing;
+      int16_t extraWidth = (_targetWidth > naturalWidth) ? (_targetWidth - naturalWidth) : 0;
+      int16_t gapAdd = extraWidth / (int16_t)columnCount;
+      int16_t gapRemainder = extraWidth % (int16_t)columnCount;
+
+      int16_t currentX = _x + _labelPixelWidth;
+      for (size_t i = 0; i < columnCount; i++)
+      {
+         int16_t gap = baseSpacing + gapAdd + ((int16_t)i < gapRemainder ? 1 : 0);
+         currentX += gap;
+         _columnX[i] = currentX;
+         currentX += _columnPixelWidths[i];
       }
 
       _headerHeight = _hasColumns() ? (_display->charH() + 2) : 0;
 
       _spritesCreated = true;
+   }
+
+   ///
+   /// <summary>
+   /// Renders a row's label text into the off-screen label sprite and pushes it atomically
+   /// at the row's Y position so scrolling and label updates never flicker or leave stale
+   /// trailing characters.
+   /// </summary>
+   /// <param name="row">Row state whose label and color should be drawn.</param>
+   /// <param name="y">Top Y pixel coordinate of the row.</param>
+   ///
+   void _drawLabelSprite(const RowState& row, int16_t y)
+   {
+      if (_labelPixelWidth <= 0)
+      {
+         return;
+      }
+
+      _labelSprite.fillScreen((uint16_t)Color::BLACK);
+
+      std::string label = row.label.c_str();
+      int16_t textWidth = (int16_t)_labelSprite.textWidth(label.c_str());
+      int16_t textX = 0;
+      switch (_labelAlignment)
+      {
+      case Alignment::RIGHT:
+         textX = max((int16_t)0, (int16_t)(_labelPixelWidth - textWidth));
+         break;
+
+      case Alignment::CENTER:
+         textX = max((int16_t)0, (int16_t)((_labelPixelWidth - textWidth) / 2));
+         break;
+
+      case Alignment::LEFT:
+      default:
+         textX = 0;
+         break;
+      }
+
+      _labelSprite.setTextColor((uint16_t)row.labelColor, (uint16_t)Color::BLACK);
+      _labelSprite.setCursor(textX, 0);
+      _labelSprite.print(label.c_str());
+      _labelSprite.pushSprite(_x, y);
    }
 
    ///
@@ -478,8 +575,46 @@ private:
 
    ///
    /// <summary>
-   /// Draws the column header row (right-aligned titles matching each column's width)
-   /// and a thin divider line beneath it, once per invalidate()/construction.
+   /// Draws a compact upward or downward triangle sort indicator at the given left X
+   /// coordinate, vertically centered within the header row.
+   /// </summary>
+   /// <param name="leftX">Left X pixel coordinate of the triangle bounding box.</param>
+   /// <param name="ascending">True for an upward triangle; false for a downward triangle.</param>
+   /// <param name="color">Fill color for the triangle.</param>
+   ///
+   void _drawSortTriangle(int16_t leftX, bool ascending, Color color)
+   {
+      int16_t charH = _display->charH();
+      int16_t triH = max<int16_t>(5, charH / 3);
+      int16_t triW = triH | 1;
+      int16_t rightX = leftX + triW - 1;
+      int16_t midX = leftX + triW / 2;
+      int16_t topY = _y + (charH - triH) / 2;
+      int16_t botY = topY + triH - 1;
+
+      if (ascending)
+      {
+         _display->display.fillTriangle(
+            midX, topY,
+            leftX, botY,
+            rightX, botY,
+            static_cast<uint16_t>(color));
+      }
+      else
+      {
+         _display->display.fillTriangle(
+            leftX, topY,
+            rightX, topY,
+            midX, botY,
+            static_cast<uint16_t>(color));
+      }
+   }
+
+   ///
+   /// <summary>
+   /// Draws the column header row (right-aligned titles matching each column's width),
+   /// optional sort indicator triangle, and a thin divider line beneath it, once per
+   /// invalidate()/construction or sort change.
    /// </summary>
    ///
    void _drawHeader()
@@ -489,8 +624,17 @@ private:
          return;
       }
 
+      size_t valueColumnCount = _valueColumnCount();
+      int16_t lineWidth = (_columnX[valueColumnCount - 1] + _columnPixelWidths[valueColumnCount - 1]) - _x;
+      _display->display.fillRect(_x, _y, lineWidth, _headerHeight, static_cast<uint16_t>(Color::BLACK));
+
+      int16_t charH = _display->charH();
+      int16_t triH = max<int16_t>(5, charH / 3);
+      int16_t triW = triH | 1;
+
       if (_columns[0].title != nullptr)
       {
+         Color labelHeaderColor = (_sortColumn == 0) ? _sortHeaderColor : _headerColor;
          std::string title = _columns[0].title;
          int16_t padding = _labelWidth - (int16_t)title.length();
 
@@ -500,26 +644,39 @@ private:
          {
             for (int16_t p = 0; p < padding; p++)
             {
-               _display->print(" ", _headerColor);
+               _display->print(" ", labelHeaderColor);
             }
          }
 
-         _display->print(title, _headerColor);
+         _display->print(title, labelHeaderColor);
 
          if (_labelAlignment == Alignment::LEFT)
          {
             for (int16_t p = 0; p < padding; p++)
             {
-               _display->print(" ", _headerColor);
+               _display->print(" ", labelHeaderColor);
             }
+         }
+
+         if (_sortColumn == 0)
+         {
+            int16_t titleWidth = (int16_t)_display->display.textWidth(title.c_str());
+            int16_t labelPixelWidth = (int16_t)(_labelWidth * _display->charW(_textSize));
+            int16_t triLeftX = (_labelAlignment == Alignment::LEFT)
+               ? (_x + titleWidth + 4)
+               : max<int16_t>(_x, _x + labelPixelWidth - titleWidth - 4 - triW);
+            _drawSortTriangle(triLeftX, _sortAscending, _sortHeaderColor);
          }
       }
 
-      size_t valueColumnCount = _valueColumnCount();
       for (size_t i = 0; i < valueColumnCount; i++)
       {
-         Color color = _columns[i + 1].hasColor ? _columns[i + 1].color : _headerColor;
-         std::string title = _columns[i + 1].title;
+         bool isSortedCol = (_sortColumn == static_cast<int8_t>(i + 1));
+         Color color = isSortedCol
+            ? _sortHeaderColor
+            : (_columns[i + 1].hasColor ? _columns[i + 1].color : _headerColor);
+         const char* rawTitle = (_columns[i + 1].title != nullptr) ? _columns[i + 1].title : "";
+         std::string title = rawTitle;
          int16_t charWidth = _columnCharWidths[i];
          if ((int16_t)title.length() < charWidth)
          {
@@ -528,10 +685,19 @@ private:
 
          _display->setCursor(_columnX[i], _y);
          _display->print(title, color);
+
+         if (isSortedCol)
+         {
+            int16_t titleWidth = (int16_t)_display->display.textWidth(rawTitle);
+            int16_t colRightX = _columnX[i] + _columnPixelWidths[i];
+            int16_t triLeftX = (titleWidth > 0)
+               ? max<int16_t>(_x, colRightX - titleWidth - 4 - triW)
+               : max<int16_t>(_x, colRightX - triW - 1);
+            _drawSortTriangle(triLeftX, _sortAscending, _sortHeaderColor);
+         }
       }
 
       int16_t lineY = _y + _display->charH();
-      int16_t lineWidth = (_columnX[valueColumnCount - 1] + _columnPixelWidths[valueColumnCount - 1]) - _x;
       _display->drawLine(_x, lineY, _x + lineWidth - 1, lineY, _headerColor);
 
       _headerDrawn = true;
@@ -603,7 +769,8 @@ public:
    Table(ArduinoWithDisplay* display, int16_t x, int16_t y, uint8_t textSize = DEFAULT_TEXT_SIZE,
       Alignment labelAlignment = Alignment::RIGHT)
       : _display(display), _x(x), _y(y), _labelWidth(0), _labelAlignment(labelAlignment), _textSize(textSize),
-        _columns(), _headerColor(Color::TABLE_HEADER)
+        _columns(), _headerColor(Color::TABLE_HEADER),
+        _labelSprite(display != nullptr ? &display->display : nullptr)
    {
    }
 
@@ -624,7 +791,8 @@ public:
    Table(ArduinoWithDisplay* display, int16_t x, int16_t y, std::span<const ValueRow> rows,
       uint8_t textSize = DEFAULT_TEXT_SIZE, Alignment labelAlignment = Alignment::RIGHT)
       : _display(display), _x(x), _y(y), _labelWidth(0), _labelAlignment(labelAlignment), _textSize(textSize),
-        _columns(), _headerColor(Color::TABLE_HEADER)
+        _columns(), _headerColor(Color::TABLE_HEADER),
+        _labelSprite(display != nullptr ? &display->display : nullptr)
    {
       addRows(rows);
    }
@@ -647,7 +815,8 @@ public:
       uint8_t textSize = DEFAULT_TEXT_SIZE, Color headerColor = Color::TABLE_HEADER)
       : _display(display), _x(x), _y(y), _labelWidth(0),
         _labelAlignment(columns.empty() ? Alignment::LEFT : _fromFormatAlignment(columns[0].format.alignment())),
-        _textSize(textSize), _columns(columns), _headerColor(headerColor)
+        _textSize(textSize), _columns(columns), _headerColor(headerColor),
+        _labelSprite(display != nullptr ? &display->display : nullptr)
    {
    }
 
@@ -670,7 +839,8 @@ public:
       std::span<const Row> rows, uint8_t textSize = DEFAULT_TEXT_SIZE, Color headerColor = Color::TABLE_HEADER)
       : _display(display), _x(x), _y(y), _labelWidth(0),
         _labelAlignment(columns.empty() ? Alignment::LEFT : _fromFormatAlignment(columns[0].format.alignment())),
-        _textSize(textSize), _columns(columns), _headerColor(headerColor)
+        _textSize(textSize), _columns(columns), _headerColor(headerColor),
+        _labelSprite(display != nullptr ? &display->display : nullptr)
    {
       addRows(rows);
    }
@@ -691,6 +861,150 @@ public:
 
    ///
    /// <summary>
+   /// Sets a target total pixel width for the table. When larger than the table's natural
+   /// content width, the extra space is distributed evenly across the column gaps so the
+   /// columns and divider lines span the full width. Pass 0 to revert to natural width.
+   /// </summary>
+   /// <param name="width">Target total width in pixels, or 0 for natural content width.</param>
+   ///
+   void setWidth(int16_t width)
+   {
+      _targetWidth = max((int16_t)0, width);
+      invalidate();
+   }
+
+   ///
+   /// <summary>
+   /// Sets a minimum character width for the row-label column so column positions stay
+   /// fixed even as visible row labels change (e.g. during scrolling or dynamic updates).
+   /// Pass 0 to size the label column strictly from the current rows.
+   /// </summary>
+   /// <param name="charWidth">Minimum label column width in characters.</param>
+   ///
+   void setLabelWidth(int16_t charWidth)
+   {
+      _minLabelWidth = max((int16_t)0, charWidth);
+      if (_labelWidth < _minLabelWidth)
+      {
+         _labelWidth = _minLabelWidth;
+      }
+      invalidate();
+   }
+
+   ///
+   /// <summary>
+   /// Highlights the specified column header and draws an ascending or descending sort
+   /// indicator triangle beside its title. Pass -1 to clear the sort indicator.
+   /// </summary>
+   /// <param name="columnIndex">Zero-based table column index (0 = label column, 1..N = value columns), or -1 for none.</param>
+   /// <param name="ascending">True for ascending (upward triangle); false for descending (downward triangle).</param>
+   /// <param name="sortColor">Color for the sorted header text and triangle (default: Color::ORANGE).</param>
+   ///
+   void setSortIndicator(int8_t columnIndex, bool ascending = true, Color sortColor = Color::ORANGE)
+   {
+      if (_sortColumn == columnIndex && _sortAscending == ascending && _sortHeaderColor == sortColor)
+      {
+         return;
+      }
+
+      _sortColumn = columnIndex;
+      _sortAscending = ascending;
+      _sortHeaderColor = sortColor;
+      _headerDrawn = false;
+   }
+
+   ///
+   /// <summary>
+   /// Clears any active column sort indicator from the header row.
+   /// </summary>
+   ///
+   void clearSortIndicator()
+   {
+      setSortIndicator(-1);
+   }
+
+   ///
+   /// <summary>
+   /// Tests whether a screen point falls on one of the table's column headers and returns
+   /// the zero-based column index (0 = label column, 1..N = value columns), or -1 if the
+   /// point is outside the header band. Horizontal boundaries split each inter-column gap
+   /// at its midpoint for forgiving touch hit-testing.
+   /// </summary>
+   /// <param name="point">Screen coordinates to test.</param>
+   /// <param name="extraVerticalPad">Extra touch padding in pixels above and below the header band (default: 6).</param>
+   /// <returns>Zero-based column index if hit, or -1 if not on a column header.</returns>
+   ///
+   int8_t hitTestHeaderColumn(Point16 point, int16_t extraVerticalPad = 6) const
+   {
+      if (!_hasColumns() || !_spritesCreated || _rows.empty() || _columnX.empty())
+      {
+         return -1;
+      }
+
+      int16_t topY = _y - extraVerticalPad;
+      int16_t bottomY = _y + _headerHeight + extraVerticalPad;
+      if (point.y < topY || point.y > bottomY)
+      {
+         return -1;
+      }
+
+      size_t valueColumnCount = _valueColumnCount();
+      int16_t tableRightX = _columnX[valueColumnCount - 1] + _columnPixelWidths[valueColumnCount - 1];
+      if (point.x < _x || point.x >= tableRightX)
+      {
+         return -1;
+      }
+
+      int16_t labelRightX = _x + (int16_t)(_labelWidth * _display->charW(_textSize));
+      int16_t firstSplitX = (labelRightX + _columnX[0]) / 2;
+      if (point.x < firstSplitX)
+      {
+         return 0;
+      }
+
+      for (size_t i = 0; i < valueColumnCount; i++)
+      {
+         int16_t nextSplitX = (i + 1 < valueColumnCount)
+            ? ((_columnX[i] + _columnPixelWidths[i] + _columnX[i + 1]) / 2)
+            : tableRightX;
+         if (point.x < nextSplitX)
+         {
+            return static_cast<int8_t>(i + 1);
+         }
+      }
+
+      return -1;
+   }
+
+   ///
+   /// <summary>
+   /// Overrides the Format used for a single cell (for example, to include units on a
+   /// summary/total row while omitting them on item rows). Rebuilds column sprites on the
+   /// next draw() if the column width changed.
+   /// </summary>
+   /// <param name="rowIndex">Zero-based index of the row to update.</param>
+   /// <param name="columnIndex">Zero-based index of the value column to update.</param>
+   /// <param name="format">Format to apply to the cell.</param>
+   ///
+   void setCellFormat(size_t rowIndex, size_t columnIndex, const Format& format)
+   {
+      if (rowIndex >= _rows.size())
+      {
+         return;
+      }
+
+      RowState& row = _rows[rowIndex];
+      if (columnIndex >= row.cells.size())
+      {
+         return;
+      }
+
+      row.cells[columnIndex].format = format;
+      invalidate();
+   }
+
+   ///
+   /// <summary>
    /// Removes all rows from the table and forces the next draw() call to rebuild the
    /// column sprites and redraw everything from scratch, e.g. so addRow() can be called
    /// again to build a completely different set of rows (see FieldTableEditor::setFields()).
@@ -699,8 +1013,50 @@ public:
    void clearRows()
    {
       _rows.clear();
-      _labelWidth = 0;
+      _labelWidth = _minLabelWidth;
       invalidate();
+   }
+
+   ///
+   /// <summary>
+   /// Truncates the table to at most count rows without tearing down sprites or redrawing
+   /// the header; the next draw() erases any newly vacated rows at the bottom.
+   /// </summary>
+   /// <param name="count">Maximum number of rows to retain.</param>
+   ///
+   void truncateRows(size_t count)
+   {
+      if (count < _rows.size())
+      {
+         _rows.erase(_rows.begin() + count, _rows.end());
+      }
+   }
+
+   ///
+   /// <summary>
+   /// Updates an existing row's label text and color in place so scrolling and re-sorting
+   /// can repaint rows via the off-screen label sprite without rebuilding the table.
+   /// </summary>
+   /// <param name="rowIndex">Zero-based index of the row to update.</param>
+   /// <param name="label">New label text.</param>
+   /// <param name="labelColor">Color to draw the label text (default: Color::LABEL).</param>
+   ///
+   void setLabel(size_t rowIndex, const char* label, Color labelColor = Color::LABEL)
+   {
+      if (rowIndex >= _rows.size())
+      {
+         return;
+      }
+
+      _rows[rowIndex].label = label;
+      _rows[rowIndex].labelColor = labelColor;
+
+      int16_t labelLen = (int16_t)strlen(label);
+      if (labelLen > _labelWidth)
+      {
+         _labelWidth = labelLen;
+         invalidate();
+      }
    }
 
    ///
@@ -877,6 +1233,47 @@ public:
       {
          _rows[rowIndex].section = section;
          _labelsDrawn = false;
+      }
+   }
+
+   ///
+   /// <summary>
+   /// Clears all row divider lines without invalidating sprites or redrawing the header.
+   /// </summary>
+   ///
+   void clearRowDividers()
+   {
+      for (auto& row : _rows)
+      {
+         row.hasDivider = false;
+      }
+   }
+
+   ///
+   /// <summary>
+   /// Draws a horizontal divider line immediately above the specified row using the
+   /// table's header color.
+   /// </summary>
+   /// <param name="rowIndex">Zero-based index of the row to precede with a divider line.</param>
+   ///
+   void setRowDivider(size_t rowIndex)
+   {
+      setRowDivider(rowIndex, _headerColor);
+   }
+
+   ///
+   /// <summary>
+   /// Draws a horizontal divider line immediately above the specified row.
+   /// </summary>
+   /// <param name="rowIndex">Zero-based index of the row to precede with a divider line.</param>
+   /// <param name="color">Color of the divider line.</param>
+   ///
+   void setRowDivider(size_t rowIndex, Color color)
+   {
+      if (rowIndex < _rows.size())
+      {
+         _rows[rowIndex].hasDivider = true;
+         _rows[rowIndex].dividerColor = color;
       }
    }
 
@@ -1413,53 +1810,68 @@ public:
          _drawHeader();
       }
 
+      size_t valueColumnCount = _valueColumnCount();
+      int16_t lineWidth = (_columnX[valueColumnCount - 1] + _columnPixelWidths[valueColumnCount - 1]) - _x;
+      int16_t rowHeight = _display->charH();
+
+      std::vector<int16_t> newDividerYs;
+      for (size_t i = 0; i < _rows.size(); i++)
+      {
+         if (_rows[i].hasDivider)
+         {
+            newDividerYs.push_back(_y + _rowY(i) - 3);
+         }
+      }
+
+      for (int16_t oldLineY : _lastDividerYs)
+      {
+         if (std::find(newDividerYs.begin(), newDividerYs.end(), oldLineY) == newDividerYs.end())
+         {
+            _display->drawLine(_x, oldLineY, _x + lineWidth - 1, oldLineY, Color::BLACK);
+         }
+      }
+
       for (size_t i = 0; i < _rows.size(); i++)
       {
          RowState& row = _rows[i];
          int16_t y = _y + _rowY(i);
+         bool rowMoved = (row.drawnY != y);
 
-         bool labelNeedsDraw = !_labelsDrawn || (row.labelColor != row.drawnLabelColor);
+         if (_showSections && row.section != nullptr && (!_labelsDrawn || rowMoved))
+         {
+            int16_t dividerOffset = row.hasDivider ? ROW_DIVIDER_HEIGHT : 0;
+            _display->setCursor(_x, y - rowHeight - dividerOffset);
+            _display->println(row.section, Color::SECTION_HEADER, Color::BLACK);
+         }
 
+         if (row.hasDivider)
+         {
+            int16_t lineY = y - 3;
+            bool dividerChanged = !_labelsDrawn ||
+               (std::find(_lastDividerYs.begin(), _lastDividerYs.end(), lineY) == _lastDividerYs.end());
+            if (dividerChanged)
+            {
+               _display->display.fillRect(_x, y - ROW_DIVIDER_HEIGHT, lineWidth, ROW_DIVIDER_HEIGHT, (uint16_t)Color::BLACK);
+               _display->drawLine(_x, lineY, _x + lineWidth - 1, lineY, row.dividerColor);
+            }
+         }
+
+         bool labelNeedsDraw = !_labelsDrawn || rowMoved ||
+            (row.label != row.drawnLabel) || (row.labelColor != row.drawnLabelColor);
          if (labelNeedsDraw)
          {
-            if (_showSections && row.section != nullptr && !_labelsDrawn)
-            {
-               int16_t rowHeight = _display->charH();
-               _display->setCursor(_x, y - rowHeight);
-               _display->println(row.section, Color::SECTION_HEADER, Color::BLACK);
-            }
-
-            _display->setCursor(_x, y);
-
-            int16_t labelLen = row.label.length();
-            int16_t padding = _labelWidth - labelLen;
-
-            if (_labelAlignment == Alignment::RIGHT)
-            {
-               for (int16_t p = 0; p < padding; p++)
-               {
-                  _display->print(" ", row.labelColor);
-               }
-            }
-
-            _display->print(row.label, row.labelColor);
-
-            if (_labelAlignment == Alignment::LEFT)
-            {
-               for (int16_t p = 0; p < padding; p++)
-               {
-                  _display->print(" ", row.labelColor);
-               }
-            }
-
+            _drawLabelSprite(row, y);
+            row.drawnLabel = row.label;
             row.drawnLabelColor = row.labelColor;
          }
 
          for (size_t c = 0; c < row.cells.size(); c++)
          {
             Cell& cell = row.cells[c];
-
-            if (!_labelsDrawn)
+            if (!_labelsDrawn || rowMoved ||
+               (cell.value != cell.drawnValue) ||
+               (cell.valueColor != cell.drawnValueColor) ||
+               (cell.valueBackgroundColor != cell.drawnValueBackgroundColor))
             {
                _drawValueSprite(cell, c, y);
 
@@ -1467,21 +1879,18 @@ public:
                cell.drawnValueColor = cell.valueColor;
                cell.drawnValueBackgroundColor = cell.valueBackgroundColor;
             }
-            else
-            {
-               if ((cell.value != cell.drawnValue) || (cell.valueColor != cell.drawnValueColor) ||
-                  (cell.valueBackgroundColor != cell.drawnValueBackgroundColor))
-               {
-                  _drawValueSprite(cell, c, y);
-
-                  cell.drawnValue = cell.value;
-                  cell.drawnValueColor = cell.valueColor;
-                  cell.drawnValueBackgroundColor = cell.valueBackgroundColor;
-               }
-            }
          }
+
+         row.drawnY = y;
       }
 
+      int16_t newBottomY = _y + _rowY(_rows.size());
+      if (_lastDrawnBottomY > newBottomY)
+      {
+         _display->display.fillRect(_x, newBottomY, lineWidth, _lastDrawnBottomY - newBottomY, (uint16_t)Color::BLACK);
+      }
+      _lastDrawnBottomY = newBottomY;
+      _lastDividerYs = std::move(newDividerYs);
       _labelsDrawn = true;
    }
 
@@ -1527,9 +1936,7 @@ public:
 
       _x = x;
       _y = y;
-      _labelsDrawn = false;
-      _headerDrawn = false;
-      _spritesCreated = false;
+      invalidate();
    }
 
    ///
@@ -1573,8 +1980,12 @@ public:
    {
       _labelsDrawn = false;
       _headerDrawn = false;
+      _lastDividerYs.clear();
+      _lastDrawnBottomY = 0;
       if (_spritesCreated)
       {
+         _labelSprite.unloadFont();
+         _labelSprite.deleteSprite();
          for (auto& sprite : _sprites)
          {
             sprite.unloadFont();
