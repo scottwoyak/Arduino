@@ -1,20 +1,22 @@
 //
 // HVAC Viewer
 //
-// Displays three top-level tabs ("Temps", "HVAC", and "Cost") filtered to House items
-// (excluding Garage and Barn locations). The "Temps" tab subscribes via structured
+// Displays four top-level tabs ("Temps", "Zones", "HVAC", and "Cost") filtered to House
+// items (excluding Garage and Barn locations). The "Temps" tab subscribes via structured
 // metadata filter to temperature telemetry topics in the HVAC group and displays them in
 // a live table with three value columns: an unlabeled column for standalone readings, and
 // "Supply/Out" / "Return/In" columns for detected pairs (e.g. LoadIn/LoadOut,
-// SourceIn/SourceOut, Inlet/Outlet, or Return/Supply). The "HVAC" tab subscribes to HVAC
-// State, Mode, and DailyRuntime telemetry, displaying thermostats (Mode, color-coded
-// State, and clock-style daily runtime) above a divider and radiant heat pump daily
-// runtimes below. The "Cost" tab subscribes to House Power and DailyEnergy telemetry for
-// the tracked HVAC/water-heating circuits and displays W, $/hr, kWh, and $ with a pinned
-// Total row at the bottom. All three tables support vertical drag-to-scroll with a
-// right-edge scrollbar and clickable column headers to sort ascending/descending. Topics
-// are added, paired, updated, and removed dynamically as publishers come online or retire
-// topics.
+// SourceIn/SourceOut, Inlet/Outlet, or Return/Supply). The "Zones" tab subscribes to House
+// HVAC State, Mode, and DailyRuntime telemetry and displays thermostats (Mode, clock-style
+// daily runtime, and dark red/blue row highlighting when heating or cooling). The "HVAC"
+// tab displays House HVAC equipment daily runtimes (heat pumps, air handlers, water
+// heaters, and aux heat), highlighting running rows in dark red or dark blue when
+// heating/cooling mode is known.
+// The "Cost" tab subscribes to House Power and DailyEnergy telemetry for the tracked
+// HVAC/water-heating circuits and displays W, $/hr, kWh, and $ with a pinned Total row at
+// the bottom. All four tables support vertical drag-to-scroll with a right-edge scrollbar
+// and clickable column headers to sort ascending/descending. Topics are added, paired,
+// updated, and removed dynamically as publishers come online or retire topics.
 //
 // The layout is computed at runtime from the display's dimensions, so the sketch runs on
 // any display size, e.g. the Hosyond ESP32-S3 4" 480x320 display (Viewer board), the
@@ -64,16 +66,18 @@ constexpr uint8_t DEFAULT_DECIMALS = 1;
 constexpr uint8_t MAX_DECIMALS = 1;
 constexpr uint16_t DISPLAY_UPDATE_MS = 200;
 
-constexpr Color ACTIVE_TAB_BG = Color::ORANGE;
-constexpr Color ACTIVE_TAB_FG = Color::BLACK;
-constexpr Color INACTIVE_TAB_BG = Color565::fromRGB(64, 40, 0);
-constexpr Color INACTIVE_TAB_FG = Color::LIGHTGRAY;
-constexpr Color TAB_DIVIDER_COLOR = Color565::fromRGB(128, 82, 0);
+constexpr Color ACTIVE_TAB_BG = Color::ROYALBLUE;
+constexpr Color ACTIVE_TAB_FG = Color::WHITE;
+constexpr Color INACTIVE_TAB_BG = Color565::fromRGB(16, 32, 72);
+constexpr Color INACTIVE_TAB_FG = Color::LIGHTSTEELBLUE;
+constexpr Color TAB_DIVIDER_COLOR = Color565::fromRGB(40, 68, 144);
 
 constexpr Color HVAC_STATE_HEATING_COLOR = Color::ORANGE;
 constexpr Color HVAC_STATE_COOLING_COLOR = Color::CYAN;
 constexpr Color HVAC_STATE_IDLE_COLOR = Color::GRAY;
 constexpr Color HVAC_STATE_OFFLINE_COLOR = Color::RED;
+constexpr Color HVAC_ROW_HEATING_BG = Color565::fromRGB(96, 12, 12);
+constexpr Color HVAC_ROW_COOLING_BG = Color565::fromRGB(12, 28, 96);
 constexpr Color SCROLLBAR_TRACK_COLOR = Color565::fromRGB(40, 40, 40);
 
 constexpr int16_t SCROLLBAR_WIDTH_PX = 3;
@@ -85,9 +89,9 @@ constexpr size_t VALUE_COL = 0;
 constexpr size_t OUT_COL = 1;
 constexpr size_t IN_COL = 2;
 
-constexpr size_t HVAC_MODE_COL = 0;
-constexpr size_t HVAC_STATE_COL = 1;
-constexpr size_t HVAC_RUNTIME_COL = 2;
+constexpr size_t ZONES_MODE_COL = 0;
+constexpr size_t ZONES_RUNTIME_COL = 1;
+constexpr size_t HVAC_RUNTIME_COL = 0;
 constexpr int8_t HVAC_STATE_OFFLINE = -1;
 constexpr int8_t HVAC_STATE_IDLE = 0;
 constexpr int8_t HVAC_STATE_HEATING = 1;
@@ -97,12 +101,25 @@ constexpr int8_t HVAC_MODE_OFF = 0;
 constexpr int8_t HVAC_MODE_HEAT = 1;
 constexpr int8_t HVAC_MODE_COOL = 2;
 constexpr int8_t HVAC_MODE_AUTO = 3;
+constexpr double HVAC_RUNNING_WATTS_THRESHOLD = 50.0;
+constexpr double HVAC_TEMP_DELTA_THRESHOLD = 2.0;
 
 constexpr auto HOUSE_LOCATION = "House";
 constexpr auto GARAGE_LOCATION = "Garage";
 constexpr auto BARN_LOCATION = "Barn";
 constexpr double RATE_PER_KWH = 0.24;
 constexpr double WATTS_PER_KW = 1000.0;
+constexpr size_t NUM_HVAC_POWER_ITEMS = 8;
+constexpr std::array<const char*, NUM_HVAC_POWER_ITEMS> HVAC_POWER_ITEMS = {
+   "MainFloorAir",
+   "AtticAirHandler",
+   "AuxHeat",
+   "WaterHeater",
+   "AuxWaterHeater",
+   "RadiantHeatPump1",
+   "RadiantHeatPump2",
+   "UpstairsHeatPump",
+};
 constexpr size_t NUM_COST_ITEMS = 9;
 constexpr size_t COST_WATTS_COL = 0;
 constexpr size_t COST_RATE_COL = 1;
@@ -117,12 +134,13 @@ constexpr size_t COST_DOLLARS_COL = 3;
 enum class Tab : uint8_t
 {
    TEMPS = 0,
-   HVAC = 1,
-   COST = 2,
+   ZONES = 1,
+   HVAC = 2,
+   COST = 3,
 };
 
-constexpr size_t NUM_TABS = 3;
-constexpr std::array<const char*, NUM_TABS> TAB_LABELS = { "Temps", "HVAC", "Cost" };
+constexpr size_t NUM_TABS = 4;
+constexpr std::array<const char*, NUM_TABS> TAB_LABELS = { "Temps", "Zones", "HVAC", "Cost" };
 
 ///
 /// <summary>
@@ -304,6 +322,12 @@ const TelemetryTopicFilter HVAC_DAILY_RUNTIME_FILTER = {
    .quantity = TelemetryQuantities::DAILY_RUNTIME,
 };
 
+const TelemetryTopicFilter HOUSE_POWER_DAILY_RUNTIME_FILTER = {
+   .location = HOUSE_LOCATION,
+   .group = TelemetryGroups::POWER,
+   .quantity = TelemetryQuantities::DAILY_RUNTIME,
+};
+
 const TelemetryTopicFilter HOUSE_POWER_FILTER = {
    .location = HOUSE_LOCATION,
    .group = TelemetryGroups::POWER,
@@ -323,10 +347,14 @@ std::array<Table::Column, 4> tableColumns = {
    Table::Column("Return/In", "       ", Table::Alignment::RIGHT),
 };
 
-std::array<Table::Column, 4> hvacTableColumns = {
+std::array<Table::Column, 3> zonesTableColumns = {
    Table::Column("Item"),
    Table::Column("Mode", "       ", Table::Alignment::RIGHT),
-   Table::Column("State", "       ", Table::Alignment::RIGHT),
+   Table::Column("Runtime", "       ", Table::Alignment::RIGHT),
+};
+
+std::array<Table::Column, 2> hvacTableColumns = {
+   Table::Column("Item"),
    Table::Column("Runtime", "       ", Table::Alignment::RIGHT),
 };
 
@@ -346,6 +374,7 @@ const std::array<Format, 4> COST_TOTAL_FORMATS = {
 };
 
 Table table(&sketch.arduino, 0, 0, tableColumns);
+Table zonesTable(&sketch.arduino, 0, 0, zonesTableColumns);
 Table hvacTable(&sketch.arduino, 0, 0, hvacTableColumns);
 Table costTable(&sketch.arduino, 0, 0, costTableColumns);
 Timer displayTimer(DISPLAY_UPDATE_MS);
@@ -357,6 +386,9 @@ bool valuesDirty = false;
 
 std::map<std::string, HvacItemState> hvacItems;
 std::map<std::string, HvacTopicBinding> hvacTopicBindings;
+std::vector<std::string> displayedZonesKeys;
+bool zonesStructureDirty = true;
+bool zonesValuesDirty = false;
 std::vector<std::string> displayedHvacKeys;
 bool hvacStructureDirty = true;
 bool hvacValuesDirty = false;
@@ -377,13 +409,16 @@ bool costStructureDirty = true;
 bool costValuesDirty = false;
 
 SortState tempsSort = { 0, true };
+SortState zonesSort = { 0, true };
 SortState hvacSort = { 0, true };
 SortState costSort = { 3, false };
 
 size_t tempsScrollOffset = 0;
+size_t zonesScrollOffset = 0;
 size_t hvacScrollOffset = 0;
 size_t costScrollOffset = 0;
 size_t tempsTotalRows = 0;
+size_t zonesTotalRows = 0;
 size_t hvacTotalRows = 0;
 size_t costTotalItems = NUM_COST_ITEMS;
 
@@ -396,6 +431,7 @@ int16_t scrollbarTopY = 0;
 int16_t scrollbarHeight = 0;
 int16_t tableRowHeight = 1;
 size_t maxLabelChars = 16;
+size_t zonesMaxLabelChars = 16;
 size_t hvacMaxLabelChars = 16;
 size_t costMaxLabelChars = 16;
 size_t maxVisibleRows = 1;
@@ -464,6 +500,7 @@ public:
    void onReconnected() override
    {
       valuesDirty = true;
+      zonesValuesDirty = true;
       hvacValuesDirty = true;
       costValuesDirty = true;
    }
@@ -1056,15 +1093,101 @@ bool isHouseLocation(const std::string& location)
 
 ///
 /// <summary>
-/// Reports whether an HVAC tab item represents a thermostat (has a Mode or State topic)
-/// rather than runtime-only equipment such as a radiant heat pump.
+/// Reports whether haystack contains needle ignoring ASCII case.
+/// </summary>
+/// <param name="haystack">String to search.</param>
+/// <param name="needle">Substring to look for.</param>
+/// <returns>True if needle occurs within haystack ignoring case.</returns>
+///
+bool containsIgnoreCase(const std::string& haystack, const char* needle)
+{
+   ASSERT(needle != nullptr);
+
+   size_t needleLen = std::strlen(needle);
+   if (needleLen == 0)
+   {
+      return true;
+   }
+   if (haystack.length() < needleLen)
+   {
+      return false;
+   }
+
+   for (size_t i = 0; i <= haystack.length() - needleLen; i++)
+   {
+      bool match = true;
+      for (size_t j = 0; j < needleLen; j++)
+      {
+         unsigned char a = static_cast<unsigned char>(haystack[i + j]);
+         unsigned char b = static_cast<unsigned char>(needle[j]);
+         if (std::tolower(a) != std::tolower(b))
+         {
+            match = false;
+            break;
+         }
+      }
+      if (match)
+      {
+         return true;
+      }
+   }
+   return false;
+}
+
+///
+/// <summary>
+/// Returns the canonical HVAC Power item name if itemName matches one of the tracked heat
+/// pump or air handler items (case-insensitive), or nullptr otherwise.
+/// </summary>
+/// <param name="itemName">Candidate item slug to check.</param>
+/// <returns>Canonical item name from HVAC_POWER_ITEMS, or nullptr if not tracked.</returns>
+///
+const char* findTrackedHvacPowerItem(const std::string& itemName)
+{
+   for (const char* tracked : HVAC_POWER_ITEMS)
+   {
+      if (equalsIgnoreCase(itemName, tracked))
+      {
+         return tracked;
+      }
+   }
+   return nullptr;
+}
+
+///
+/// <summary>
+/// Reports whether an item name belongs to HVAC equipment (heat pumps, air handlers,
+/// water heaters, or aux heat) displayed on the HVAC tab rather than a thermostat on the
+/// Zones tab.
+/// </summary>
+/// <param name="itemName">Item label or slug.</param>
+/// <returns>True for HVAC equipment; otherwise false.</returns>
+///
+bool isHvacEquipmentName(const std::string& itemName)
+{
+   return findTrackedHvacPowerItem(itemName) != nullptr ||
+      containsIgnoreCase(itemName, "HeatPump") ||
+      containsIgnoreCase(itemName, "AirHandler") ||
+      containsIgnoreCase(itemName, "WaterHeater") ||
+      containsIgnoreCase(itemName, "AuxHeat");
+}
+
+///
+/// <summary>
+/// Reports whether an item represents a thermostat displayed on the Zones tab rather than
+/// HVAC equipment displayed on the HVAC tab. Thermostats publish a Mode topic and do not
+/// match equipment names.
 /// </summary>
 /// <param name="item">Tracked HVAC item state.</param>
-/// <returns>True for thermostat rows displayed above the divider; false for equipment below.</returns>
+/// <returns>True for thermostat rows on the Zones tab; false for equipment on the HVAC tab.</returns>
 ///
 bool isThermostatItem(const HvacItemState& item)
 {
-   return !item.modeTopic.empty() || !item.stateTopic.empty();
+   if (isHvacEquipmentName(item.label))
+   {
+      return false;
+   }
+   return !item.modeTopic.empty();
 }
 
 ///
@@ -1096,14 +1219,17 @@ int compareStringsIgnoreCase(const std::string& a, const std::string& b)
 
 ///
 /// <summary>
-/// Clears all tracked HVAC tab items and topic bindings, flagging the HVAC table for
-/// rebuild after a telemetry reconnect.
+/// Clears all tracked Zones and HVAC tab items and topic bindings, flagging both tables
+/// for rebuild after a telemetry reconnect.
 /// </summary>
 ///
 void resetHvacItems()
 {
    hvacItems.clear();
    hvacTopicBindings.clear();
+   zonesScrollOffset = 0;
+   zonesStructureDirty = true;
+   zonesValuesDirty = false;
    hvacScrollOffset = 0;
    hvacStructureDirty = true;
    hvacValuesDirty = false;
@@ -1139,9 +1265,9 @@ std::string stripSuffixIgnoreCase(const std::string& text, const char* suffix)
 
 ///
 /// <summary>
-/// Extracts the display slug from a House/Thermostats HVAC topic (e.g. "MainFloor" from
-/// "{Site}/HVAC/House/MainFloorCalling", "...Mode", or "...DailyRuntime", or
-/// "RadiantHeatPump1" from "{Site}/HVAC/House/RadiantHeatPump1/DailyRuntime").
+/// Extracts the display slug from a House HVAC or Power runtime topic (e.g. "MainFloor"
+/// from "{Site}/HVAC/House/MainFloorCalling", "...Mode", or "...DailyRuntime", or
+/// "MainFloorAir" from "{Site}/Power/House/MainFloorAir/DailyRuntime").
 /// </summary>
 /// <param name="topic">Canonical telemetry topic name.</param>
 /// <param name="metadata">Structured metadata for the topic.</param>
@@ -1158,6 +1284,16 @@ std::string extractHvacItemSlug(
    {
       size_t slash = topic.rfind('/');
       candidate = (slash == std::string::npos) ? topic : topic.substr(slash + 1);
+      if (slash != std::string::npos &&
+         (equalsIgnoreCase(candidate, TelemetryQuantities::DAILY_RUNTIME) ||
+            equalsIgnoreCase(candidate, TelemetryQuantities::STATE) ||
+            equalsIgnoreCase(candidate, TelemetryQuantities::MODE)))
+      {
+         size_t prevSlash = topic.rfind('/', slash - 1);
+         candidate = (prevSlash == std::string::npos)
+            ? topic.substr(0, slash)
+            : topic.substr(prevSlash + 1, slash - prevSlash - 1);
+      }
    }
 
    switch (metric)
@@ -1165,6 +1301,10 @@ std::string extractHvacItemSlug(
       case HvacMetric::STATE:
       {
          std::string stripped = stripSuffixIgnoreCase(candidate, "Calling");
+         if (stripped == candidate)
+         {
+            stripped = stripSuffixIgnoreCase(candidate, "Running");
+         }
          if (stripped == candidate)
          {
             stripped = stripSuffixIgnoreCase(candidate, "State");
@@ -1182,13 +1322,13 @@ std::string extractHvacItemSlug(
 
 ///
 /// <summary>
-/// Classifies a telemetry topic into an HVAC tab row binding when it matches House State,
-/// Mode, or DailyRuntime in the HVAC group.
+/// Classifies a telemetry topic into a Zones/HVAC row binding when it matches House HVAC
+/// State, Mode, or DailyRuntime, or a tracked air handler's House Power DailyRuntime.
 /// </summary>
 /// <param name="topic">Canonical telemetry topic name.</param>
 /// <param name="metadata">Structured metadata for the topic.</param>
 /// <param name="outBinding">Receives the resolved binding on match.</param>
-/// <returns>True if the topic belongs on the HVAC tab; otherwise false.</returns>
+/// <returns>True if the topic belongs on the Zones or HVAC tab; otherwise false.</returns>
 ///
 bool classifyHvacTopic(
    const std::string& topic,
@@ -1198,6 +1338,7 @@ bool classifyHvacTopic(
    ASSERT(outBinding != nullptr);
 
    HvacMetric metric = HvacMetric::NONE;
+   bool fromPowerDailyRuntime = false;
    if (HVAC_STATE_FILTER.matches(metadata))
    {
       metric = HvacMetric::STATE;
@@ -1210,6 +1351,11 @@ bool classifyHvacTopic(
    {
       metric = HvacMetric::DAILY_RUNTIME;
    }
+   else if (HOUSE_POWER_DAILY_RUNTIME_FILTER.matches(metadata))
+   {
+      metric = HvacMetric::DAILY_RUNTIME;
+      fromPowerDailyRuntime = true;
+   }
    else
    {
       return false;
@@ -1221,14 +1367,27 @@ bool classifyHvacTopic(
       return false;
    }
 
+   if (fromPowerDailyRuntime)
+   {
+      const char* canonical = findTrackedHvacPowerItem(itemKey);
+      if (canonical != nullptr)
+      {
+         itemKey = canonical;
+      }
+      else if (!isHvacEquipmentName(itemKey))
+      {
+         return false;
+      }
+   }
+
    *outBinding = HvacTopicBinding{ itemKey, metric };
    return true;
 }
 
 ///
 /// <summary>
-/// Removes a telemetry topic from the HVAC tab state, erasing its row if no metrics
-/// remain bound to that item or flagging a rebuild if its section changed.
+/// Removes a telemetry topic from the Zones/HVAC item state, erasing its row if no metrics
+/// remain bound to that item or flagging rebuilds if it changed between Zones and HVAC.
 /// </summary>
 /// <param name="topic">Canonical telemetry topic name to remove.</param>
 ///
@@ -1274,11 +1433,28 @@ void removeHvacTopic(const std::string& topic)
    if (item.modeTopic.empty() && item.stateTopic.empty() && item.runtimeTopic.empty())
    {
       hvacItems.erase(itemIt);
-      hvacStructureDirty = true;
+      if (wasThermostat)
+      {
+         zonesStructureDirty = true;
+         hvacValuesDirty = true;
+      }
+      else
+      {
+         hvacStructureDirty = true;
+      }
    }
    else if (wasThermostat != isThermostatItem(item))
    {
+      zonesStructureDirty = true;
       hvacStructureDirty = true;
+   }
+   else if (wasThermostat)
+   {
+      zonesValuesDirty = true;
+      if (binding.metric == HvacMetric::STATE)
+      {
+         hvacValuesDirty = true;
+      }
    }
    else
    {
@@ -1288,11 +1464,12 @@ void removeHvacTopic(const std::string& topic)
 
 ///
 /// <summary>
-/// Registers or updates an HVAC status topic's row binding from its structured metadata.
+/// Registers or updates a Zones or HVAC status/runtime topic's row binding from its
+/// structured metadata.
 /// </summary>
 /// <param name="topic">Canonical telemetry topic name.</param>
 /// <param name="metadata">Structured metadata for the topic.</param>
-/// <returns>True if the topic matched an HVAC tab filter; otherwise false.</returns>
+/// <returns>True if the topic matched a Zones or HVAC filter; otherwise false.</returns>
 ///
 bool registerHvacTopic(const std::string& topic, const TelemetryTopicMetadata& metadata)
 {
@@ -1318,7 +1495,6 @@ bool registerHvacTopic(const std::string& topic, const TelemetryTopicMetadata& m
    if (inserted)
    {
       itemIt->second.label = newBinding.itemKey;
-      hvacStructureDirty = true;
    }
 
    HvacItemState& item = itemIt->second;
@@ -1337,23 +1513,43 @@ bool registerHvacTopic(const std::string& topic, const TelemetryTopicMetadata& m
       item.runtimeTopic = topic;
    }
 
-   if (!inserted && wasThermostat != isThermostatItem(item))
+   bool nowThermostat = isThermostatItem(item);
+   if (inserted)
    {
+      if (nowThermostat)
+      {
+         zonesStructureDirty = true;
+      }
+      else
+      {
+         hvacStructureDirty = true;
+      }
+   }
+   else if (wasThermostat != nowThermostat)
+   {
+      zonesStructureDirty = true;
       hvacStructureDirty = true;
    }
 
    hvacTopicBindings[topic] = newBinding;
-   hvacValuesDirty = true;
+   if (nowThermostat)
+   {
+      zonesValuesDirty = true;
+   }
+   else
+   {
+      hvacValuesDirty = true;
+   }
    return true;
 }
 
 ///
 /// <summary>
-/// Applies an incoming numeric sample to an already-bound HVAC tab topic.
+/// Applies an incoming numeric sample to an already-bound Zones or HVAC topic.
 /// </summary>
 /// <param name="topic">Canonical telemetry topic name.</param>
 /// <param name="value">Received finite numeric sample value.</param>
-/// <returns>True if the topic was bound to an HVAC tab row; otherwise false.</returns>
+/// <returns>True if the topic was bound to a Zones or HVAC row; otherwise false.</returns>
 ///
 bool applyHvacSample(const std::string& topic, double value)
 {
@@ -1387,7 +1583,18 @@ bool applyHvacSample(const std::string& topic, double value)
       item.hasDailyRuntime = true;
    }
 
-   hvacValuesDirty = true;
+   if (isThermostatItem(item))
+   {
+      zonesValuesDirty = true;
+      if (binding.metric == HvacMetric::STATE)
+      {
+         hvacValuesDirty = true;
+      }
+   }
+   else
+   {
+      hvacValuesDirty = true;
+   }
    return true;
 }
 
@@ -1414,122 +1621,114 @@ int hvacModeSortRank(int8_t mode)
 
 ///
 /// <summary>
-/// Returns a numeric sort rank for a thermostat State code so descending order places
-/// actively calling thermostats (Heating, Cooling) ahead of Idle and Offline.
+/// Builds the sorted Zones tab row keys (thermostats only) using the active zonesSort
+/// column and direction (0 = Item, 1 = Mode, 2 = Runtime).
 /// </summary>
-/// <param name="state">Integer state code.</param>
-/// <returns>Sort rank.</returns>
+/// <returns>Ordered thermostat keys into hvacItems.</returns>
 ///
-int hvacStateSortRank(int8_t state)
+std::vector<std::string> buildZonesRowOrder()
 {
-   switch (state)
-   {
-      case HVAC_STATE_HEATING: return 3;
-      case HVAC_STATE_COOLING: return 2;
-      case HVAC_STATE_IDLE: return 1;
-      case HVAC_STATE_OFFLINE: return 0;
-      default: return -1;
-   }
-}
-
-///
-/// <summary>
-/// Builds the sorted HVAC tab row keys split into two sections (thermostats first, then
-/// runtime-only equipment such as radiant heat pumps), sorting within each section using
-/// the active hvacSort state.
-/// </summary>
-/// <param name="outKeys">Receives the combined ordered row keys.</param>
-/// <param name="outFirstEquipmentIndex">Receives the index of the first equipment row (equals thermostat count).</param>
-///
-void buildHvacRowOrder(std::vector<std::string>* outKeys, size_t* outFirstEquipmentIndex)
-{
-   ASSERT(outKeys != nullptr);
-   ASSERT(outFirstEquipmentIndex != nullptr);
-
    std::vector<std::string> thermostats;
-   std::vector<std::string> equipment;
    for (const auto& [key, item] : hvacItems)
    {
       if (isThermostatItem(item))
       {
          thermostats.push_back(key);
       }
-      else
+   }
+
+   std::stable_sort(thermostats.begin(), thermostats.end(), [](const std::string& aKey, const std::string& bKey)
+      {
+         const HvacItemState& a = hvacItems.at(aKey);
+         const HvacItemState& b = hvacItems.at(bKey);
+
+         if (zonesSort.column == 1)
+         {
+            if (a.hasMode != b.hasMode)
+            {
+               return a.hasMode;
+            }
+            if (a.hasMode)
+            {
+               int ra = hvacModeSortRank(a.mode);
+               int rb = hvacModeSortRank(b.mode);
+               if (ra != rb)
+               {
+                  return zonesSort.ascending ? (ra < rb) : (ra > rb);
+               }
+            }
+            return compareStringsIgnoreCase(a.label, b.label) < 0;
+         }
+
+         if (zonesSort.column == 2)
+         {
+            bool aValid = a.hasDailyRuntime && std::isfinite(a.dailyRuntimeMinutes);
+            bool bValid = b.hasDailyRuntime && std::isfinite(b.dailyRuntimeMinutes);
+            if (aValid != bValid)
+            {
+               return aValid;
+            }
+            if (aValid && a.dailyRuntimeMinutes != b.dailyRuntimeMinutes)
+            {
+               return zonesSort.ascending
+                  ? (a.dailyRuntimeMinutes < b.dailyRuntimeMinutes)
+                  : (a.dailyRuntimeMinutes > b.dailyRuntimeMinutes);
+            }
+            return compareStringsIgnoreCase(a.label, b.label) < 0;
+         }
+
+         int cmp = compareStringsIgnoreCase(a.label, b.label);
+         return zonesSort.ascending ? (cmp < 0) : (cmp > 0);
+      });
+
+   return thermostats;
+}
+
+///
+/// <summary>
+/// Builds the sorted HVAC tab row keys (non-thermostat equipment such as radiant heat
+/// pumps and air handlers) using the active hvacSort column and direction.
+/// </summary>
+/// <returns>Ordered equipment keys into hvacItems.</returns>
+///
+std::vector<std::string> buildHvacRowOrder()
+{
+   std::vector<std::string> equipment;
+   for (const auto& [key, item] : hvacItems)
+   {
+      if (!isThermostatItem(item))
       {
          equipment.push_back(key);
       }
    }
 
-   auto comparator = [](const std::string& aKey, const std::string& bKey)
-   {
-      const HvacItemState& a = hvacItems.at(aKey);
-      const HvacItemState& b = hvacItems.at(bKey);
-
-      if (hvacSort.column == 1)
+   std::stable_sort(equipment.begin(), equipment.end(), [](const std::string& aKey, const std::string& bKey)
       {
-         if (a.hasMode != b.hasMode)
+         const HvacItemState& a = hvacItems.at(aKey);
+         const HvacItemState& b = hvacItems.at(bKey);
+
+         if (hvacSort.column == 1)
          {
-            return a.hasMode;
-         }
-         if (a.hasMode)
-         {
-            int ra = hvacModeSortRank(a.mode);
-            int rb = hvacModeSortRank(b.mode);
-            if (ra != rb)
+            bool aValid = a.hasDailyRuntime && std::isfinite(a.dailyRuntimeMinutes);
+            bool bValid = b.hasDailyRuntime && std::isfinite(b.dailyRuntimeMinutes);
+            if (aValid != bValid)
             {
-               return hvacSort.ascending ? (ra < rb) : (ra > rb);
+               return aValid;
             }
-         }
-         return compareStringsIgnoreCase(a.label, b.label) < 0;
-      }
-
-      if (hvacSort.column == 2)
-      {
-         if (a.hasState != b.hasState)
-         {
-            return a.hasState;
-         }
-         if (a.hasState)
-         {
-            int ra = hvacStateSortRank(a.state);
-            int rb = hvacStateSortRank(b.state);
-            if (ra != rb)
+            if (aValid && a.dailyRuntimeMinutes != b.dailyRuntimeMinutes)
             {
-               return hvacSort.ascending ? (ra < rb) : (ra > rb);
+               return hvacSort.ascending
+                  ? (a.dailyRuntimeMinutes < b.dailyRuntimeMinutes)
+                  : (a.dailyRuntimeMinutes > b.dailyRuntimeMinutes);
             }
+            return compareStringsIgnoreCase(a.label, b.label) < 0;
          }
-         return compareStringsIgnoreCase(a.label, b.label) < 0;
-      }
 
-      if (hvacSort.column == 3)
-      {
-         bool aValid = a.hasDailyRuntime && std::isfinite(a.dailyRuntimeMinutes);
-         bool bValid = b.hasDailyRuntime && std::isfinite(b.dailyRuntimeMinutes);
-         if (aValid != bValid)
-         {
-            return aValid;
-         }
-         if (aValid && a.dailyRuntimeMinutes != b.dailyRuntimeMinutes)
-         {
-            return hvacSort.ascending
-               ? (a.dailyRuntimeMinutes < b.dailyRuntimeMinutes)
-               : (a.dailyRuntimeMinutes > b.dailyRuntimeMinutes);
-         }
-         return compareStringsIgnoreCase(a.label, b.label) < 0;
-      }
+         int cmp = compareStringsIgnoreCase(a.label, b.label);
+         return hvacSort.ascending ? (cmp < 0) : (cmp > 0);
+      });
 
-      int cmp = compareStringsIgnoreCase(a.label, b.label);
-      return hvacSort.ascending ? (cmp < 0) : (cmp > 0);
-   };
-
-   std::stable_sort(thermostats.begin(), thermostats.end(), comparator);
-   std::stable_sort(equipment.begin(), equipment.end(), comparator);
-
-   outKeys->clear();
-   outKeys->reserve(thermostats.size() + equipment.size());
-   outKeys->insert(outKeys->end(), thermostats.begin(), thermostats.end());
-   *outFirstEquipmentIndex = thermostats.size();
-   outKeys->insert(outKeys->end(), equipment.begin(), equipment.end());
+   return equipment;
 }
 
 ///
@@ -1812,6 +2011,7 @@ void onTelemetrySample(const std::string& topic, double value, int64_t dtMicros)
       it->second.value = value;
       it->second.hasValue = true;
       valuesDirty = true;
+      hvacValuesDirty = true;
       return;
    }
 
@@ -1827,6 +2027,7 @@ void onTelemetrySample(const std::string& topic, double value, int64_t dtMicros)
          item.watts = max(0.0, value);
          item.hasWatts = true;
          costValuesDirty = true;
+         hvacValuesDirty = true;
          return;
       }
       if (item.energyTopic == topic)
@@ -1860,6 +2061,7 @@ void onTelemetrySample(const std::string& topic, double value, int64_t dtMicros)
    {
       topics[topic] = TopicEntry{ metadata, value, true };
       structureDirty = true;
+      hvacValuesDirty = true;
    }
    else if (HOUSE_POWER_FILTER.matches(metadata))
    {
@@ -1870,6 +2072,7 @@ void onTelemetrySample(const std::string& topic, double value, int64_t dtMicros)
          costItems[index].watts = max(0.0, value);
          costItems[index].hasWatts = true;
          costValuesDirty = true;
+         hvacValuesDirty = true;
       }
    }
    else if (HOUSE_ENERGY_FILTER.matches(metadata))
@@ -1913,6 +2116,7 @@ void onTelemetryTopicRemoved(const std::string& topic)
          item.watts = NAN;
          item.hasWatts = false;
          costValuesDirty = true;
+         hvacValuesDirty = true;
       }
       if (item.energyTopic == topic)
       {
@@ -1998,6 +2202,9 @@ void initLayout()
    table.setPosition(0, contentTopY);
    table.setWidth(tableWidth);
 
+   zonesTable.setPosition(0, contentTopY);
+   zonesTable.setWidth(tableWidth);
+
    hvacTable.setPosition(0, contentTopY);
    hvacTable.setWidth(tableWidth);
 
@@ -2007,6 +2214,12 @@ void initLayout()
 
    maxLabelChars = computeMaxLabelChars(
       tableColumns,
+      std::span<const Format>(),
+      tableWidth,
+      charW,
+      defaultSpacing);
+   zonesMaxLabelChars = computeMaxLabelChars(
+      zonesTableColumns,
       std::span<const Format>(),
       tableWidth,
       charW,
@@ -2025,6 +2238,7 @@ void initLayout()
       charW);
 
    table.setLabelWidth(static_cast<int16_t>(maxLabelChars));
+   zonesTable.setLabelWidth(static_cast<int16_t>(zonesMaxLabelChars));
    hvacTable.setLabelWidth(static_cast<int16_t>(hvacMaxLabelChars));
    costTable.setLabelWidth(static_cast<int16_t>(costMaxLabelChars));
 
@@ -2057,7 +2271,8 @@ void clearContentArea()
 
 ///
 /// <summary>
-/// Draws the top tab bar ("Temps", "HVAC", "Cost"), highlighting the currently active tab.
+/// Draws the top tab bar ("Temps", "Zones", "HVAC", "Cost"), highlighting the currently
+/// active tab.
 /// </summary>
 ///
 void drawTabBar()
@@ -2442,50 +2657,321 @@ void drawCostTableStructure(bool fullRedraw = false)
 
 ///
 /// <summary>
-/// Updates a single HVAC table row's Mode, State, and Runtime cells from the given item.
+/// Updates a single Zones table row's Mode and Runtime cells and sets its row background
+/// highlight from the thermostat's active Heating/Cooling state.
 /// </summary>
-/// <param name="rowIndex">Zero-based row index in hvacTable.</param>
-/// <param name="item">Tracked thermostat or HVAC equipment state.</param>
+/// <param name="rowIndex">Zero-based row index in zonesTable.</param>
+/// <param name="item">Tracked thermostat state.</param>
 ///
-void setHvacRowCells(size_t rowIndex, const HvacItemState& item)
+void setZonesRowCells(size_t rowIndex, const HvacItemState& item)
 {
    if (item.hasMode)
    {
       Color modeColor = Color::VALUE;
       std::string modeText = formatHvacMode(item.mode, &modeColor);
-      hvacTable.setValue(rowIndex, HVAC_MODE_COL, modeText, modeColor);
+      zonesTable.setValue(rowIndex, ZONES_MODE_COL, modeText, modeColor);
    }
    else if (!item.modeTopic.empty())
    {
-      hvacTable.setValue(rowIndex, HVAC_MODE_COL, "---", Color::GRAY);
+      zonesTable.setValue(rowIndex, ZONES_MODE_COL, "---", Color::GRAY);
    }
    else
    {
-      hvacTable.setValue(rowIndex, HVAC_MODE_COL, "", Color::VALUE);
+      zonesTable.setValue(rowIndex, ZONES_MODE_COL, "", Color::VALUE);
    }
 
+   Color rowBg = Color::BLACK;
    if (item.hasState)
    {
-      Color stateColor = Color::VALUE;
-      std::string stateText = formatHvacState(item.state, &stateColor);
-      hvacTable.setValue(rowIndex, HVAC_STATE_COL, stateText, stateColor);
+      if (item.state == HVAC_STATE_HEATING)
+      {
+         rowBg = HVAC_ROW_HEATING_BG;
+      }
+      else if (item.state == HVAC_STATE_COOLING)
+      {
+         rowBg = HVAC_ROW_COOLING_BG;
+      }
    }
-   else if (!item.stateTopic.empty())
-   {
-      hvacTable.setValue(rowIndex, HVAC_STATE_COL, "---", Color::GRAY);
-   }
-   else
-   {
-      hvacTable.setValue(rowIndex, HVAC_STATE_COL, "", Color::VALUE);
-   }
+   zonesTable.setRowBackgroundColor(rowIndex, rowBg);
 
    if (item.hasDailyRuntime && std::isfinite(item.dailyRuntimeMinutes))
    {
+      Color runtimeColor = (std::lround(max(0.0, item.dailyRuntimeMinutes)) == 0)
+         ? Color::GRAY
+         : Color::VALUE;
+      zonesTable.setValue(
+         rowIndex,
+         ZONES_RUNTIME_COL,
+         formatRuntimeClock(item.dailyRuntimeMinutes),
+         runtimeColor);
+   }
+   else if (!item.runtimeTopic.empty())
+   {
+      zonesTable.setValue(rowIndex, ZONES_RUNTIME_COL, "---", Color::GRAY);
+   }
+   else
+   {
+      zonesTable.setValue(rowIndex, ZONES_RUNTIME_COL, "", Color::VALUE);
+   }
+}
+
+///
+/// <summary>
+/// Updates every visible row's Mode, Runtime cells, and row background in the Zones table
+/// without rebuilding its row structure.
+/// </summary>
+///
+void updateZonesTableValues()
+{
+   for (size_t i = 0; i < displayedZonesKeys.size(); i++)
+   {
+      auto it = hvacItems.find(displayedZonesKeys[i]);
+      if (it != hvacItems.end())
+      {
+         setZonesRowCells(i, it->second);
+      }
+   }
+}
+
+///
+/// <summary>
+/// Updates the Zones table (thermostats only) sorted by zonesSort and sliced by
+/// zonesScrollOffset. Updates rows in place without clearing the screen unless fullRedraw
+/// is true or transitioning from an empty table.
+/// </summary>
+/// <param name="fullRedraw">True to clear the content area and redraw the full table (e.g. tab switch).</param>
+///
+void drawZonesTableStructure(bool fullRedraw = false)
+{
+   std::vector<std::string> orderedKeys = buildZonesRowOrder();
+   zonesTotalRows = orderedKeys.size();
+   if (orderedKeys.empty())
+   {
+      clearContentArea();
+      zonesTable.clearRows();
+      displayedZonesKeys.clear();
+      zonesScrollOffset = 0;
+      sketch.arduino.setTextSize(TABLE_TEXT_SIZE);
+      sketch.arduino.setCursor(0, contentTopY);
+      sketch.arduino.println("Waiting for thermostat status...", Color::GRAY);
+      zonesStructureDirty = false;
+      zonesValuesDirty = false;
+      return;
+   }
+
+   if (fullRedraw || zonesTable.rowCount() == 0)
+   {
+      clearContentArea();
+      zonesTable.invalidate();
+   }
+
+   size_t maxOffset = orderedKeys.size() > maxVisibleRows ? (orderedKeys.size() - maxVisibleRows) : 0;
+   zonesScrollOffset = min(zonesScrollOffset, maxOffset);
+
+   displayedZonesKeys.clear();
+   size_t endIndex = min(orderedKeys.size(), zonesScrollOffset + maxVisibleRows);
+   for (size_t i = zonesScrollOffset; i < endIndex; i++)
+   {
+      const std::string& key = orderedKeys[i];
+      const HvacItemState& item = hvacItems.at(key);
+      size_t rowIndex = displayedZonesKeys.size();
+      std::string label = truncateRowLabel(item.label, zonesMaxLabelChars);
+      if (rowIndex < zonesTable.rowCount())
+      {
+         zonesTable.setLabel(rowIndex, label.c_str());
+      }
+      else
+      {
+         zonesTable.addRow(label.c_str());
+      }
+      displayedZonesKeys.push_back(key);
+   }
+   zonesTable.truncateRows(displayedZonesKeys.size());
+
+   zonesTable.setSortIndicator(zonesSort.column, zonesSort.ascending);
+   updateZonesTableValues();
+   zonesTable.draw();
+   drawScrollbar(orderedKeys.size(), maxVisibleRows, zonesScrollOffset);
+
+   zonesStructureDirty = false;
+   zonesValuesDirty = false;
+}
+
+///
+/// <summary>
+/// Infers the active heating or cooling state for a running HVAC equipment item (such as a
+/// radiant heat pump or air handler) from its live power draw, Supply/Out vs Return/In
+/// temperature differential, and active House thermostat state.
+/// </summary>
+/// <param name="itemKey">Equipment item key (e.g. "RadiantHeatPump1", "MainFloorAir").</param>
+/// <returns>HVAC_STATE_HEATING, HVAC_STATE_COOLING, or HVAC_STATE_IDLE when off or unknown.</returns>
+///
+int8_t inferEquipmentRunningMode(const std::string& itemKey)
+{
+   size_t costIdx = findCostItemIndex(itemKey);
+   if (costIdx >= costItems.size())
+   {
+      return HVAC_STATE_IDLE;
+   }
+
+   const CostItemState& power = costItems[costIdx];
+   if (!power.hasWatts || !std::isfinite(power.watts) || power.watts < HVAC_RUNNING_WATTS_THRESHOLD)
+   {
+      return HVAC_STATE_IDLE;
+   }
+
+   if (containsIgnoreCase(itemKey, "WaterHeater") || containsIgnoreCase(itemKey, "AuxHeat"))
+   {
+      return HVAC_STATE_HEATING;
+   }
+
+   bool foundIn = false;
+   bool foundOut = false;
+   double inTemp = NAN;
+   double outTemp = NAN;
+   for (const auto& [topic, entry] : topics)
+   {
+      (void)topic;
+      if (!entry.hasValue || !std::isfinite(entry.value) || entry.metadata.item.empty())
+      {
+         continue;
+      }
+
+      for (const PairRule& rule : PAIR_RULES)
+      {
+         std::string baseItem;
+         bool isIn = stripPairSuffix(entry.metadata.item, rule.inSuffix, &baseItem);
+         bool isOut = !isIn && stripPairSuffix(entry.metadata.item, rule.outSuffix, &baseItem);
+         if (!isIn && !isOut)
+         {
+            continue;
+         }
+
+         bool matchesLocation = equalsIgnoreCase(entry.metadata.location, itemKey);
+         bool matchesBaseExact = equalsIgnoreCase(baseItem, itemKey);
+         bool matchesBasePrefix = !matchesBaseExact &&
+            baseItem.length() > itemKey.length() &&
+            equalsIgnoreCase(baseItem.substr(0, itemKey.length()), itemKey) &&
+            !std::isdigit(static_cast<unsigned char>(baseItem[itemKey.length()]));
+         if (!matchesLocation && !matchesBaseExact && !matchesBasePrefix)
+         {
+            break;
+         }
+
+         std::string loopKind = matchesBasePrefix ? baseItem.substr(itemKey.length()) : baseItem;
+         // Skip heat-pump ground/source loops because SourceOut < SourceIn during heating.
+         if (loopKind.length() >= 6 && equalsIgnoreCase(loopKind.substr(0, 6), "Source"))
+         {
+            break;
+         }
+
+         if (isIn)
+         {
+            inTemp = entry.value;
+            foundIn = true;
+         }
+         else
+         {
+            outTemp = entry.value;
+            foundOut = true;
+         }
+         break;
+      }
+   }
+
+   if (foundIn && foundOut)
+   {
+      double delta = outTemp - inTemp;
+      if (delta >= HVAC_TEMP_DELTA_THRESHOLD)
+      {
+         return HVAC_STATE_HEATING;
+      }
+      if (delta <= -HVAC_TEMP_DELTA_THRESHOLD)
+      {
+         return HVAC_STATE_COOLING;
+      }
+   }
+
+   bool matchedThermostat = false;
+   size_t heatingCount = 0;
+   size_t coolingCount = 0;
+   for (const auto& [key, item] : hvacItems)
+   {
+      if (!isThermostatItem(item) || !item.hasState)
+      {
+         continue;
+      }
+
+      if (key.length() <= itemKey.length() &&
+         equalsIgnoreCase(itemKey.substr(0, key.length()), key))
+      {
+         matchedThermostat = true;
+         if (item.state == HVAC_STATE_HEATING || item.state == HVAC_STATE_COOLING)
+         {
+            return item.state;
+         }
+      }
+
+      if (item.state == HVAC_STATE_HEATING)
+      {
+         heatingCount++;
+      }
+      else if (item.state == HVAC_STATE_COOLING)
+      {
+         coolingCount++;
+      }
+   }
+
+   if (matchedThermostat)
+   {
+      return HVAC_STATE_IDLE;
+   }
+
+   if (heatingCount > 0 && coolingCount == 0)
+   {
+      return HVAC_STATE_HEATING;
+   }
+   if (coolingCount > 0 && heatingCount == 0)
+   {
+      return HVAC_STATE_COOLING;
+   }
+
+   return HVAC_STATE_IDLE;
+}
+
+///
+/// <summary>
+/// Updates a single HVAC equipment table row's Runtime cell and running-mode background
+/// highlight from the given item.
+/// </summary>
+/// <param name="rowIndex">Zero-based row index in hvacTable.</param>
+/// <param name="itemKey">Equipment item key in hvacItems.</param>
+/// <param name="item">Tracked HVAC equipment state.</param>
+///
+void setHvacRowCells(size_t rowIndex, const std::string& itemKey, const HvacItemState& item)
+{
+   Color rowBg = Color::BLACK;
+   int8_t runningMode = item.hasState ? item.state : inferEquipmentRunningMode(itemKey);
+   if (runningMode == HVAC_STATE_HEATING)
+   {
+      rowBg = HVAC_ROW_HEATING_BG;
+   }
+   else if (runningMode == HVAC_STATE_COOLING)
+   {
+      rowBg = HVAC_ROW_COOLING_BG;
+   }
+   hvacTable.setRowBackgroundColor(rowIndex, rowBg);
+
+   if (item.hasDailyRuntime && std::isfinite(item.dailyRuntimeMinutes))
+   {
+      Color runtimeColor = (std::lround(max(0.0, item.dailyRuntimeMinutes)) == 0)
+         ? Color::GRAY
+         : Color::VALUE;
       hvacTable.setValue(
          rowIndex,
          HVAC_RUNTIME_COL,
          formatRuntimeClock(item.dailyRuntimeMinutes),
-         Color::VALUE);
+         runtimeColor);
    }
    else if (!item.runtimeTopic.empty())
    {
@@ -2499,37 +2985,34 @@ void setHvacRowCells(size_t rowIndex, const HvacItemState& item)
 
 ///
 /// <summary>
-/// Updates every visible row's Mode, State, and Runtime cells in the HVAC table without
-/// rebuilding its row structure.
+/// Updates every visible row's Runtime cell and row background in the HVAC equipment table
+/// without rebuilding its row structure.
 /// </summary>
 ///
 void updateHvacTableValues()
 {
    for (size_t i = 0; i < displayedHvacKeys.size(); i++)
    {
-      auto it = hvacItems.find(displayedHvacKeys[i]);
+      const std::string& key = displayedHvacKeys[i];
+      auto it = hvacItems.find(key);
       if (it != hvacItems.end())
       {
-         setHvacRowCells(i, it->second);
+         setHvacRowCells(i, key, it->second);
       }
    }
 }
 
 ///
 /// <summary>
-/// Updates the HVAC table with thermostats above a horizontal divider and radiant heat
-/// pumps (and other HVAC equipment) below, sorted within each section and sliced by
-/// hvacScrollOffset. Updates rows in place without clearing the screen unless fullRedraw
-/// is true or transitioning from an empty table.
+/// Updates the HVAC table (radiant heat pumps and tracked air handlers) sorted by hvacSort
+/// and sliced by hvacScrollOffset. Updates rows in place without clearing the screen
+/// unless fullRedraw is true or transitioning from an empty table.
 /// </summary>
 /// <param name="fullRedraw">True to clear the content area and redraw the full table (e.g. tab switch).</param>
 ///
 void drawHvacTableStructure(bool fullRedraw = false)
 {
-   std::vector<std::string> orderedKeys;
-   size_t firstEquipmentIndex = 0;
-   buildHvacRowOrder(&orderedKeys, &firstEquipmentIndex);
-
+   std::vector<std::string> orderedKeys = buildHvacRowOrder();
    hvacTotalRows = orderedKeys.size();
    if (orderedKeys.empty())
    {
@@ -2539,7 +3022,7 @@ void drawHvacTableStructure(bool fullRedraw = false)
       hvacScrollOffset = 0;
       sketch.arduino.setTextSize(TABLE_TEXT_SIZE);
       sketch.arduino.setCursor(0, contentTopY);
-      sketch.arduino.println("Waiting for HVAC status...", Color::GRAY);
+      sketch.arduino.println("Waiting for HVAC runtime...", Color::GRAY);
       hvacStructureDirty = false;
       hvacValuesDirty = false;
       return;
@@ -2555,7 +3038,6 @@ void drawHvacTableStructure(bool fullRedraw = false)
    hvacScrollOffset = min(hvacScrollOffset, maxOffset);
 
    displayedHvacKeys.clear();
-   hvacTable.clearRowDividers();
    size_t endIndex = min(orderedKeys.size(), hvacScrollOffset + maxVisibleRows);
    for (size_t i = hvacScrollOffset; i < endIndex; i++)
    {
@@ -2570,10 +3052,6 @@ void drawHvacTableStructure(bool fullRedraw = false)
       else
       {
          hvacTable.addRow(label.c_str());
-      }
-      if (i == firstEquipmentIndex && firstEquipmentIndex > 0 && rowIndex > 0)
-      {
-         hvacTable.setRowDivider(rowIndex);
       }
       displayedHvacKeys.push_back(key);
    }
@@ -2599,6 +3077,10 @@ void drawActiveTabContent(bool fullRedraw = false)
    if (activeTab == Tab::TEMPS)
    {
       drawTableStructure(fullRedraw);
+   }
+   else if (activeTab == Tab::ZONES)
+   {
+      drawZonesTableStructure(fullRedraw);
    }
    else if (activeTab == Tab::HVAC)
    {
@@ -2640,6 +3122,10 @@ Table* getActiveTable()
    {
       return &table;
    }
+   if (activeTab == Tab::ZONES)
+   {
+      return &zonesTable;
+   }
    if (activeTab == Tab::HVAC)
    {
       return &hvacTable;
@@ -2663,6 +3149,11 @@ size_t getActiveScrollBounds(size_t** outScrollOffset)
    {
       *outScrollOffset = &tempsScrollOffset;
       return tempsTotalRows > maxVisibleRows ? (tempsTotalRows - maxVisibleRows) : 0;
+   }
+   if (activeTab == Tab::ZONES)
+   {
+      *outScrollOffset = &zonesScrollOffset;
+      return zonesTotalRows > maxVisibleRows ? (zonesTotalRows - maxVisibleRows) : 0;
    }
    if (activeTab == Tab::HVAC)
    {
@@ -2690,6 +3181,11 @@ void handleHeaderClick(int8_t columnIndex)
    {
       sort = &tempsSort;
       scrollOffset = &tempsScrollOffset;
+   }
+   else if (activeTab == Tab::ZONES)
+   {
+      sort = &zonesSort;
+      scrollOffset = &zonesScrollOffset;
    }
    else if (activeTab == Tab::HVAC)
    {
@@ -2911,10 +3407,13 @@ std::string formatReadings()
       }
    };
 
-   std::vector<std::string> hvacOrder;
-   size_t firstEquipIdx = 0;
-   buildHvacRowOrder(&hvacOrder, &firstEquipIdx);
-   (void)firstEquipIdx;
+   std::vector<std::string> zonesOrder = buildZonesRowOrder();
+   for (const std::string& key : zonesOrder)
+   {
+      appendHvacItem(hvacItems.at(key));
+   }
+
+   std::vector<std::string> hvacOrder = buildHvacRowOrder();
    for (const std::string& key : hvacOrder)
    {
       appendHvacItem(hvacItems.at(key));
@@ -3026,6 +3525,7 @@ void setup()
       HVAC_STATE_FILTER,
       HVAC_MODE_FILTER,
       HVAC_DAILY_RUNTIME_FILTER,
+      HOUSE_POWER_DAILY_RUNTIME_FILTER,
       HOUSE_POWER_FILTER,
       HOUSE_ENERGY_FILTER,
    };
@@ -3087,6 +3587,32 @@ void loop()
          table.draw();
       }
    }
+   else if (activeTab == Tab::ZONES)
+   {
+      if (zonesStructureDirty)
+      {
+         drawZonesTableStructure();
+      }
+      else if (zonesValuesDirty)
+      {
+         zonesValuesDirty = false;
+         if (zonesSort.column != 0)
+         {
+            std::vector<std::string> orderedKeys = buildZonesRowOrder();
+            size_t maxOffset = orderedKeys.size() > maxVisibleRows ? (orderedKeys.size() - maxVisibleRows) : 0;
+            size_t clampedOffset = min(zonesScrollOffset, maxOffset);
+            size_t endIndex = min(orderedKeys.size(), clampedOffset + maxVisibleRows);
+            std::vector<std::string> visibleSlice(orderedKeys.begin() + clampedOffset, orderedKeys.begin() + endIndex);
+            if (visibleSlice != displayedZonesKeys)
+            {
+               drawZonesTableStructure();
+               return;
+            }
+         }
+         updateZonesTableValues();
+         zonesTable.draw();
+      }
+   }
    else if (activeTab == Tab::HVAC)
    {
       if (hvacStructureDirty)
@@ -3098,10 +3624,7 @@ void loop()
          hvacValuesDirty = false;
          if (hvacSort.column != 0)
          {
-            std::vector<std::string> orderedKeys;
-            size_t firstEquipIdx = 0;
-            buildHvacRowOrder(&orderedKeys, &firstEquipIdx);
-            (void)firstEquipIdx;
+            std::vector<std::string> orderedKeys = buildHvacRowOrder();
             size_t maxOffset = orderedKeys.size() > maxVisibleRows ? (orderedKeys.size() - maxVisibleRows) : 0;
             size_t clampedOffset = min(hvacScrollOffset, maxOffset);
             size_t endIndex = min(orderedKeys.size(), clampedOffset + maxVisibleRows);

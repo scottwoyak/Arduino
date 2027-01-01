@@ -172,6 +172,8 @@ private:
       String drawnLabel;
       Color labelColor;
       Color drawnLabelColor;
+      Color backgroundColor = Color::BLACK;
+      Color drawnBackgroundColor = Color::BLACK;
       const char* section = nullptr;
       bool hasDivider = false;
       Color dividerColor = Color::TABLE_HEADER;
@@ -193,6 +195,7 @@ private:
    int16_t _labelPixelWidth = 0;
    Alignment _labelAlignment;
    bool _labelsDrawn = false;
+   bool _hasRowBackgrounds = false;
    uint8_t _textSize;
    bool _showSections = true;
 
@@ -496,7 +499,7 @@ private:
          return;
       }
 
-      _labelSprite.fillScreen((uint16_t)Color::BLACK);
+      _labelSprite.fillScreen((uint16_t)row.backgroundColor);
 
       std::string label = row.label.c_str();
       int16_t textWidth = (int16_t)_labelSprite.textWidth(label.c_str());
@@ -517,10 +520,39 @@ private:
          break;
       }
 
-      _labelSprite.setTextColor((uint16_t)row.labelColor, (uint16_t)Color::BLACK);
+      _labelSprite.setTextColor((uint16_t)row.labelColor, (uint16_t)row.backgroundColor);
       _labelSprite.setCursor(textX, 0);
       _labelSprite.print(label.c_str());
       _labelSprite.pushSprite(_x, y);
+   }
+
+   ///
+   /// <summary>
+   /// Fills the inter-column gaps of a row with its background color without touching the
+   /// label or value sprite regions, preventing flicker during scrolling and row updates.
+   /// </summary>
+   /// <param name="y">Top Y pixel coordinate of the row.</param>
+   /// <param name="rowHeight">Row height in pixels.</param>
+   /// <param name="backgroundColor">Row background color.</param>
+   ///
+   void _fillRowGaps(int16_t y, int16_t rowHeight, Color backgroundColor)
+   {
+      size_t valueColumnCount = _valueColumnCount();
+      int16_t gapStart = _x + _labelPixelWidth;
+      if (_columnX[0] > gapStart)
+      {
+         _display->display.fillRect(gapStart, y, _columnX[0] - gapStart, rowHeight, (uint16_t)backgroundColor);
+      }
+
+      for (size_t c = 0; c + 1 < valueColumnCount; c++)
+      {
+         int16_t colGapStart = _columnX[c] + _columnPixelWidths[c];
+         int16_t colGapWidth = _columnX[c + 1] - colGapStart;
+         if (colGapWidth > 0)
+         {
+            _display->display.fillRect(colGapStart, y, colGapWidth, rowHeight, (uint16_t)backgroundColor);
+         }
+      }
    }
 
    ///
@@ -531,16 +563,20 @@ private:
    /// beyond the formatted value's own width is applied here according to the cell's
    /// format alignment, rather than always left-justifying the value within the sprite.
    /// </summary>
+   /// <param name="cell">Cell state to draw.</param>
+   /// <param name="columnIndex">Zero-based value column index.</param>
+   /// <param name="y">Top Y pixel coordinate of the row.</param>
+   /// <param name="rowBackgroundColor">Background color for the row (default: Color::BLACK).</param>
    ///
-   void _drawValueSprite(Cell& cell, size_t columnIndex, int16_t y)
+   void _drawValueSprite(Cell& cell, size_t columnIndex, int16_t y, Color rowBackgroundColor = Color::BLACK)
    {
       LGFX_Sprite& sprite = _sprites[columnIndex];
 
-      // Fill the whole sprite with black first, so any padding added just to widen
-      // this column to fit a longer header title (i.e. space beyond the formatted
-      // value's own width) stays black rather than being covered by the value's
-      // background color/highlight.
-      sprite.fillScreen((uint16_t)Color::BLACK);
+      // Fill the whole sprite with the row background first, so any padding added just to
+      // widen this column to fit a longer header title (i.e. space beyond the formatted
+      // value's own width) inherits the row background rather than being covered by a
+      // per-cell value highlight.
+      sprite.fillScreen((uint16_t)rowBackgroundColor);
 
       std::string value = cell.value.c_str();
       int16_t pixelWidth = _columnPixelWidths[columnIndex];
@@ -563,11 +599,12 @@ private:
          break;
       }
 
-      // Only the region behind the value's own text gets the value's background
-      // color, so a selection highlight hugs just the formatted value, not the
-      // whole (possibly header-widened) column.
-      sprite.fillRect(valueX, 0, valueWidth, sprite.height(), (uint16_t)cell.valueBackgroundColor);
-      sprite.setTextColor((uint16_t)cell.valueColor, (uint16_t)cell.valueBackgroundColor);
+      // Only the region behind the value's own text gets a per-cell value background
+      // override, so a selection highlight hugs just the formatted value while falling
+      // back to the row background when no per-cell highlight is set.
+      Color cellBg = (cell.valueBackgroundColor != Color::BLACK) ? cell.valueBackgroundColor : rowBackgroundColor;
+      sprite.fillRect(valueX, 0, valueWidth, sprite.height(), (uint16_t)cellBg);
+      sprite.setTextColor((uint16_t)cell.valueColor, (uint16_t)cellBg);
       sprite.setCursor(valueX, 0);
       sprite.print(value.c_str());
       sprite.pushSprite(_columnX[columnIndex], y);
@@ -1781,6 +1818,26 @@ public:
 
    ///
    /// <summary>
+   /// Sets the background color drawn across an entire row (label, inter-column gaps, and
+   /// all value cells without an explicit per-cell background override).
+   /// </summary>
+   /// <param name="rowIndex">The zero-based index of the row to update.</param>
+   /// <param name="backgroundColor">The background color for the row (default: Color::BLACK).</param>
+   ///
+   void setRowBackgroundColor(size_t rowIndex, Color backgroundColor = Color::BLACK)
+   {
+      if (rowIndex < _rows.size())
+      {
+         _rows[rowIndex].backgroundColor = backgroundColor;
+         if (backgroundColor != Color::BLACK)
+         {
+            _hasRowBackgrounds = true;
+         }
+      }
+   }
+
+   ///
+   /// <summary>
    /// Draws the table onto the configured display. On the first call (or after
    /// invalidate()), draws the header row/divider line (if configured) plus labels and
    /// values for every row; on subsequent calls, only redraws the value of a cell when
@@ -1856,7 +1913,13 @@ public:
             }
          }
 
-         bool labelNeedsDraw = !_labelsDrawn || rowMoved ||
+         bool rowBgChanged = (row.backgroundColor != row.drawnBackgroundColor);
+         if (_hasRowBackgrounds && (!_labelsDrawn || rowMoved || rowBgChanged))
+         {
+            _fillRowGaps(y, rowHeight, row.backgroundColor);
+         }
+
+         bool labelNeedsDraw = !_labelsDrawn || rowMoved || rowBgChanged ||
             (row.label != row.drawnLabel) || (row.labelColor != row.drawnLabelColor);
          if (labelNeedsDraw)
          {
@@ -1868,12 +1931,12 @@ public:
          for (size_t c = 0; c < row.cells.size(); c++)
          {
             Cell& cell = row.cells[c];
-            if (!_labelsDrawn || rowMoved ||
+            if (!_labelsDrawn || rowMoved || rowBgChanged ||
                (cell.value != cell.drawnValue) ||
                (cell.valueColor != cell.drawnValueColor) ||
                (cell.valueBackgroundColor != cell.drawnValueBackgroundColor))
             {
-               _drawValueSprite(cell, c, y);
+               _drawValueSprite(cell, c, y, row.backgroundColor);
 
                cell.drawnValue = cell.value;
                cell.drawnValueColor = cell.valueColor;
@@ -1881,6 +1944,7 @@ public:
             }
          }
 
+         row.drawnBackgroundColor = row.backgroundColor;
          row.drawnY = y;
       }
 
